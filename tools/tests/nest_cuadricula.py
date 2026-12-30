@@ -58,9 +58,9 @@ try:
     key(HOME); key(RIGHT); key(DOWN); key(57); check("derecha y abajo", wait(lambda: looked()[-1:] == [W + "/a/6 color.png"]), looked()[-1:]); key(ESC)
     click(*mid(3)); key(57); check("con el ratón", wait(lambda: looked()[-1:] == [W + "/a/2 color.png"]), looked()[-1:]); key(ESC)
     click(*mid(0), times=2); check("dos pulsaciones entran en la carpeta", wait(lambda: "0 items of " + W + "/a/dentro" in open(LOG).read())); key(BACK)
-    # The word of the foot, before those of the keys and the settings.
-    p.move(700, 800); key(ESC); time.sleep(0.2); p.click(X0 + 1015, Y0 + 745); p.move(700, 800); time.sleep(0.4)
-    check("la palabra del pie vuelve a la lista", not near(dot(view("2"), *mid(1)), INKS[0]) and dot(view("2"), 1015, 100) == dot(listed, 1015, 100))
+    # The first picture of the foot.
+    p.move(700, 800); key(ESC); time.sleep(0.2); p.click(X0 + 952, Y0 + 745); p.move(700, 800); time.sleep(0.4)
+    check("el dibujo del pie vuelve a la lista", not near(dot(view("2"), *mid(1)), INKS[0]) and dot(view("2"), 1015, 100) == dot(listed, 1015, 100))
     key(G, CTRL); check("y ctrl g a la cuadrícula", wait(inks))
     # Many photos go by.
     memory = lambda: int(re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{a.pid}/status").read()).group(1)) // 1024

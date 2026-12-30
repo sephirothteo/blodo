@@ -27,6 +27,13 @@ pub struct Settings {
     sort: Sort = Sort {}
     /// Shows them side by side, with a small picture of each.
     grid: bool = false
+    /// The panel on the right, with what is under the cursor.
+    panel: bool = false
+    /// How wide the side bar was made, how much of the panes the left one takes, and how wide the
+    /// panel was made.
+    side_width: f32 = SIDE
+    split: f32 = 0.5
+    panel_width: f32 = PANEL_DEFAULT
     /// Thumbnail scale, saved in eighths to match the wheel steps.
     grid_scale: f32 = 1.0
 }
@@ -110,6 +117,17 @@ pub fn settings_in(text: [u8]) -> Settings {
         } }
     }
     if value_in(text, "", "view") is .Some(said) { s.grid = std.bytes.eq(said, view_word(true)) }
+    if value_in(text, "", "panel") is .Some(said) { s.panel = std.bytes.eq(said, "yes") }
+    if value_in(text, "", "side_width") is .Some(said) && whole_of(said) is .Some(n) {
+        s.side_width = std.num.min(std.num.max(n.to_f32(), SIDE_LEAST), SIDE_MOST)
+    }
+    if value_in(text, "", "panel_width") is .Some(said) && whole_of(said) is .Some(n) {
+        s.panel_width = std.num.min(std.num.max(n.to_f32(), PANEL_LEAST), PANEL_MOST)
+    }
+    // The share of the left pane is kept per mille, and every share leaves a pane on each side.
+    if value_in(text, "", "split") is .Some(said) && whole_of(said) is .Some(n) && n <= 1_000u64 {
+        s.split = std.num.min(std.num.max(n.to_f64().to_f32() / 1_000.0, 0.05), 0.95)
+    }
     if value_in(text, "", "grid_eighths") is .Some(said) {
         let n = 6u64
         while n <= 16u64 {
@@ -143,6 +161,21 @@ priv fn words_of(value: [u8]) -> Vec<std.bytes.Bytes> {
     }
     out
 }
+
+/// What a number in the file says, if it is only digits.
+priv fn whole_of(value: [u8]) -> Option<u64> {
+    let raw = std.bytes.trim_ascii(value)
+    if raw.len == 0u64 || raw.len > 9u64 { return .None }
+    let out: u64 = 0u64
+    for b in raw {
+        if b < '0' || b > '9' { return .None }
+        out = out * 10u64 + (b - '0').to_u64()
+    }
+    .Some(out)
+}
+
+/// A whole number as the file has it.
+pub fn whole_text(n: u64) -> str { "$n" }
 
 /// A value with a word in it, which goes last if it is new, or without it.
 priv fn with_word(value: [u8], word: str, on: bool) -> str {
@@ -382,7 +415,19 @@ fn Line.tell_colours(l: Line) needs { Sys, Wake, std.os.Libc } {
 /// Starts with what was chosen before, and with `own` for who has chosen no language.
 pub fn App.adopt(mut a: App, s: Settings, own: Tongue) {
     a.settings = s.clone()
+    a.panel = s.panel
+    a.side_size = std.num.min(std.num.max(s.side_width, SIDE_LEAST), SIDE_MOST)
+    a.panel_size = std.num.min(std.num.max(s.panel_width, PANEL_LEAST), PANEL_MOST)
+    a.split = std.num.min(std.num.max(s.split, 0.05), 0.95)
     a.speak(s.tongue ?? own)
+}
+
+/// Shows or hides the panel on the right, and keeps that for next time. What was on screen stays
+/// where it was, in the narrower list.
+pub fn App.toggle_panel(mut a: App) {
+    let on = !a.panel
+    a.keep_place({ mut a => a.panel = on })
+    a.wants.push(.Keep { change: Change { key: "panel", value: if on { "yes" } else { "no" } } })
 }
 
 /// Whether the window is light now.

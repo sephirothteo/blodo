@@ -223,7 +223,7 @@ fn App.names_apart(a: App, paths: Vec<std.path.OsPath>) -> Vec<str> {
 
 priv fn tab_strip(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
     let n = p.tabs.len()
-    let room = a.list_w() - NEXT_W
+    let room = a.pane_w(right) - NEXT_W
     let rev = ui.Stamp.stamp((a.chrome_stamp(), a.home.view_of(), room, (a.two(), right == a.right)))
     let search = if p.finds() { ui.Stamp.stamp(p.query.value) } else { ui.Stamp.stamp("") }
     rev = ui.stamp_mix(rev, ui.Stamp.stamp((n, p.tab, p.page.path.view_of(), search)))

@@ -1,0 +1,547 @@
+/// Carrying what is selected with the mouse: from one pane to the other, onto a folder of the same
+/// pane, or onto a row of the side bar. Only inside the window; nothing goes to another program.
+namespace explorer
+
+/// How far the pointer goes with the button held before what is under it is picked up.
+pub const CARRY_FROM: f32 = 5.0
+
+/// Where what is carried would go.
+@derive(Copy, Eq, Show)
+pub enum CarryTo {
+    None
+    /// A folder of one of the panes. `row` is the row of that folder, or `NONE` for the folder the
+    /// pane shows.
+    Into { right: bool, row: u64 }
+    /// A row of the side bar. The trash is one of them.
+    Side { row: u64 }
+}
+
+/// What was taken by the button, and where it is going. `Drag` says what the pointer is doing, and is
+/// copied about; the paths are kept here, where nothing copies them by halves.
+pub struct Carry {
+    /// Every path that goes with it, as they were when it was taken.
+    paths: Vec<std.path.OsPath> = []
+    /// The folder they were in.
+    from: std.path.OsPath = std.path.OsPath.new()
+    /// Which pane they were in.
+    right: bool = false
+    /// Whether they come from another program, which has no pane of its own here.
+    foreign: bool = false
+    /// Where the button went down, in the window.
+    down_x: f32 = 0.0
+    down_y: f32 = 0.0
+    /// Where the pointer is now, in the window.
+    at_x: f32 = 0.0
+    at_y: f32 = 0.0
+    /// The row that was pressed out of several that were selected. It is left alone, and becomes the
+    /// only one selected if the button goes up without a drag. Its path is kept too, since a folder
+    /// read again in between puts another file in that row.
+    only: u64 = NONE
+    only_path: std.path.OsPath = std.path.OsPath.new()
+    /// Whether that one is let out of the selection instead, as it was pressed with Ctrl.
+    off: bool = false
+    /// Whether the pointer has gone far enough for it to be a drag.
+    going: bool = false
+    /// Where it would go, and the folder that is, empty for nowhere and for the trash.
+    to: CarryTo = .None
+    into: std.path.OsPath = std.path.OsPath.new()
+    /// Whether it would copy instead of move.
+    copy: bool = false
+    /// The desktop would not take them out of the window, so they stay in it.
+    stays: bool = false
+}
+
+/// Another program's drag over the window, or this window's own drag coming back, while it is
+/// over it.
+pub struct DragIn {
+    /// The files it carries. This window's own are the lent ones, which it does not read.
+    paths: Vec<std.path.OsPath> = []
+    /// The folder they come from, which does not take them again.
+    from: std.path.OsPath = std.path.OsPath.new()
+    /// The pane of this window they came from, if they are its own.
+    right: bool = false
+    own: bool = false
+}
+
+/// What the window tells the compositor about the drag over it.
+pub enum DragSay {
+    /// Nowhere here takes it.
+    Refuse
+    /// This place takes it, as a move unless `copy`.
+    Take { copy: bool }
+}
+
+/// Whether something is being carried.
+pub fn App.carrying(a: App) -> bool { a.carry.going }
+
+/// Whether the button is down on something that would be carried if it moved.
+pub fn App.holds(a: App) -> bool { a.carry.paths.len() > 0u64 }
+
+/// Whether a press at `x` of the row takes it to be carried: on its icon, on its name, or anywhere on
+/// a tile. The empty part of a row keeps selecting a range, as it always did.
+pub fn App.takes_hold(a: App, x: f32, row: u64) -> bool {
+    // Nothing is taken out of the trash, which puts things back.
+    if row == NONE || a.in_bin() { return false }
+    if a.settings.grid { return true }
+    let c = columns(a.pane_w(a.right) - EDGE)
+    let e = a.entry_at(row)
+    if e == NONE { return false }
+    let whole = a.pane.page.list.name(e)
+    let name = if a.pane.finds() { last_part(whole) } else { whole }
+    let room = (c.name_w / ADVANCE).to_u64()
+    let end = c.name + std.num.min(letters(line_of(name)), room).to_f32() * ADVANCE + 6.0
+    x < end
+}
+
+/// The button went down on the row and what is selected goes with it. Their paths are kept now, so
+/// that a folder read again half way cannot make it carry something else.
+pub fn App.take_hold(mut a: App, x: f32, y: f32, row: u64) {
+    let wx = a.list_x() + x
+    let wy = a.list_y() + y
+    let paths = a.pick_paths()
+    if paths.len() == 0u64 || a.in_bin() { return }
+    a.carry = Carry {
+        paths
+        from: a.pane.page.path.clone()
+        right: a.right
+        down_x: wx
+        down_y: wy
+        at_x: wx
+        at_y: wy
+        only: row
+        only_path: a.pane.page.entry(a.entry_at(row))
+    }
+}
+
+/// The pointer moved while the button is held, at `x`, `y` of the list it was pressed in.
+pub fn App.carry_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {
+    if a.carry.paths.len() == 0u64 { return }
+    let wx = a.list_x() + x
+    let wy = a.list_y() + y
+    let dx = wx - a.carry.down_x
+    let dy = wy - a.carry.down_y
+    if !a.carry.going && dx * dx + dy * dy > CARRY_FROM * CARRY_FROM {
+        a.carry.going = true
+        // One that is dragged does not open when the button comes up.
+        a.tap = NONE
+    }
+    if !a.carry.going { return }
+    a.carry.at_x = wx
+    a.carry.at_y = wy
+    a.carry.copy = mods.cmd
+    // The files go to the desktop once. While it has not taken them the button's hold keeps the
+    // pointer events coming, also with points outside, and inside they go where they always did.
+    let out = a.out_of_window(wx, wy)
+    if !a.lent_out && !a.carry.stays && (out || a.lends_early) { a.lend() }
+    if out && a.lent_out {
+        // What was marked inside is no longer where it goes.
+        a.carry.to = .None
+        a.carry.into = std.path.OsPath.new()
+        return
+    }
+    a.carry.to = a.carry_where(wx, wy)
+}
+
+/// How near the top or the bottom of a list what is carried makes it go on, and the points a second
+/// it goes right at the edge.
+priv const PUSH_FROM: f32 = 36.0
+priv const PUSH_MOST: f32 = 1_200.0
+
+/// Which pane goes on by itself with something held near its edge, and how far in `dt`. Some
+/// desktops keep the wheel for themselves during a drag, and this is the way down a long list.
+fn App.carry_push(a: App, dt: u64) -> (bool, f64) {
+    if !a.carry.going || a.side() > 0.0 && a.carry.at_x < a.side() { return (false, 0.0) }
+    let .Some(right) = a.half_at(a.carry.at_x) else { return (false, 0.0) }
+    let y = a.carry.at_y - a.list_y()
+    let below = y - (a.list_h() - PUSH_FROM)
+    let deep = if y < 0.0 || y > a.list_h() { 0.0 } else if y < PUSH_FROM { y - PUSH_FROM } else if below > 0.0 { below } else { 0.0 }
+    (right, (deep / PUSH_FROM * PUSH_MOST).to_f64() * dt.to_f64() / 1_000_000_000.0)
+}
+
+/// The lists may have moved under a pointer that stays still: it goes to what is under it now.
+pub fn App.carry_follow(mut a: App) {
+    if !a.carry.going || a.carry.paths.len() == 0u64 { return }
+    let (x, y) = (a.carry.at_x, a.carry.at_y)
+    a.carry.to = a.carry_where(x, y)
+}
+
+/// What would happen if it were let go now, in a few words, or only what it carries.
+pub fn App.carry_text(a: App) -> str {
+    let n = a.carry.paths.len()
+    let what = if n == 1u64 { a.folder_name(a.carry.paths[0u64]) } else { a.t.count_of(n, a.t.item) }
+    if a.carry.to is .None { return what }
+    let into = a.folder_name(a.carry.into)
+    fill(if a.carry.copy { a.t.chrome.carry_copy } else { a.t.chrome.carry_move }, [what, into])
+}
+
+/// The row of the pane on some side that would take it, or `NONE`.
+pub fn App.carry_row(a: App, right: bool) -> u64 {
+    if !a.carry.going { return NONE }
+    match a.carry.to {
+        .Into { right: side, row } => if side == right { row } else { NONE }
+        _ => NONE,
+    }
+}
+
+/// Whether the pane on some side would take it as a whole, in the folder it shows.
+pub fn App.carry_pane(a: App, right: bool) -> bool {
+    if !a.carry.going { return false }
+    a.carry.to is .Into { right: side, row } && side == right && row == NONE
+}
+
+/// The row of the side bar that would take it, or `NONE`.
+pub fn App.carry_side(a: App) -> u64 {
+    if !a.carry.going { return NONE }
+    match a.carry.to {
+        .Side { row } => row,
+        _ => NONE,
+    }
+}
+
+/// The button came up on what was carried, `copy` saying whether it is to be copied rather than moved.
+pub fn App.carry_release(mut a: App, copy: bool) {
+    // What it was pointing at is what the label said, and the paths are those it took.
+    let to = a.carry.to
+    let into = a.carry.into.clone()
+    let from = a.carry.right
+    // The trash takes nothing as a copy, whatever was said of it last.
+    let copies = copy || a.carry.copy
+    // With a card or a menu open there is nowhere for it, as in `drag_over`.
+    let open = !(a.mode is .Browse) && !(a.mode is .Side { .. })
+    let paths = std.mem.replace(mut a.carry.paths, [])
+    a.carry = Carry {}
+    a.forget_lent()
+    if paths.len() == 0u64 || to is .None || open { return }
+    if to is .Side { row } {
+        let rows = a.side_rows()
+        if row >= rows.len() { return }
+        if rows[row] is .Bin {
+            if copies { return }
+            a.start(.Trash { paths }, Errand {})
+            return
+        }
+    }
+    if into.is_empty() { return }
+    let at = if to is .Into { right, .. } { right } else { from }
+    // What is put there shows in the folder, not among what was found in it.
+    a.end_hunt(at)
+    a.start(.Put { from: paths, into, copy }, Errand {})
+}
+
+// Another program's drag, and this window's own coming back
+
+/// The files go out of the window once, with the paths they had when they were taken.
+fn App.lend(mut a: App) {
+    a.lent = a.carry.paths.clone()
+    a.gave_up = false
+    a.lent_from = a.carry.from.clone()
+    a.lent_right = a.carry.right
+    a.lent_out = true
+    a.carry.to = .None
+    a.carry.into = std.path.OsPath.new()
+    a.wants.push(.Lend { paths: a.carry.paths.clone() })
+}
+
+/// The files are no longer out: whoever took them, or nobody, Blodo leaves them as they are. A drag
+/// that has not started yet is not started after all.
+fn App.forget_lent(mut a: App) {
+    a.lent = []
+    a.lent_from = std.path.OsPath.new()
+    a.lent_right = false
+    a.lent_out = false
+    a.wants.retain({ w => !(w is .Lend { .. }) })
+}
+
+/// The desktop did not take the files out, as in X11: the drag goes on inside the window.
+pub fn App.keep_lent(mut a: App) {
+    a.forget_lent()
+    a.gave_up = false
+    a.carry.stays = true
+}
+
+/// The button was already up when the desktop was asked: the drag is over, and nothing was marked
+/// where the pointer really is.
+pub fn App.lend_late(mut a: App) {
+    a.forget_lent()
+    a.gave_up = false
+    a.carry = Carry {}
+}
+
+/// Whether a point of the window is out of it, where a drag goes to the desktop.
+fn App.out_of_window(a: App, x: f32, y: f32) -> bool { x < 0.0 || y < 0.0 || x >= a.size.w || y >= a.size.h }
+
+/// Another program's drag, or this one's own, is over the window at `x`, `y`, and what the window
+/// would take of it. `text` lists its addresses when they are new, one a line, and `fresh` says that
+/// this is another offer than the one before.
+pub fn App.drag_over(mut a: App, x: f32, y: f32, own: bool, action: u32, text: str, fresh: bool = false) -> DragSay {
+    let turned = match a.drag_in { .Some(d) => d.own != own, _ => false }
+    if fresh || turned || a.drag_in is .None {
+        // Another offer starts clean, also when it brings no files at all. This window's own is the
+        // same drag each time it comes in, so once given up it stays so.
+        if !own { a.gave_up = false }
+        a.carry = Carry {}
+        let paths = if own { a.lent.clone() } else { drag_files(text) }
+        let right = if own { a.lent_right } else { a.right }
+        let from = if own { a.lent_from.clone() } else { common_folder(paths.clone()) }
+        a.drag_in = .Some(DragIn { paths, from, right, own })
+    }
+    let .Some(drag) = a.drag_in else { return .Refuse }
+    // Given up here, it stays so until the desktop says that it ended.
+    if a.gave_up {
+        a.carry.to = .None
+        a.carry.into = std.path.OsPath.new()
+        return .Refuse
+    }
+    // What a card or a menu left aside is put back here, since the drag is still over.
+    if a.carry.paths.len() == 0u64 {
+        a.carry = Carry { paths: drag.paths.clone(), from: drag.from.clone(), right: drag.right, going: true, foreign: !drag.own }
+    }
+    a.carry.at_x = x
+    a.carry.at_y = y
+    // What the compositor chose: Ctrl copies, and with no actions it is a copy.
+    a.carry.copy = action == 1u32
+    // With no files there is nothing to take, and a card or a menu leaves no place for them.
+    if a.carry.paths.len() == 0u64 || !(a.mode is .Browse) && !(a.mode is .Side { .. }) {
+        a.carry.to = .None
+        a.carry.into = std.path.OsPath.new()
+        return .Refuse
+    }
+    a.carry.to = a.carry_where(x, y)
+    if a.carry.to is .None { return .Refuse }
+    .Take { copy: false }
+}
+
+/// The drag over the window was let go at `x`, `y`, with what `drag_over` is told. True if a job started.
+pub fn App.drag_end(mut a: App, x: f32, y: f32, own: bool, action: u32, text: str, fresh: bool) -> bool {
+    let still = !fresh && a.drag_in is .Some(_) && a.carry.at_x == x && a.carry.at_y == y
+    let (to, into) = (a.carry.to, a.carry.into.clone())
+    let _ = a.drag_over(x, y, own, action, text, fresh)
+    // With the pointer where it was, it goes where it was marked or nowhere.
+    let same = into == a.carry.into && (to is .None) == (a.carry.to is .None)
+    a.drag_drop(if still && !same { 0u32 } else { action })
+}
+
+/// The drag over the window was let go here, as the compositor chose: 1 copies, 2 moves. True if a
+/// job started, and it is started once.
+pub fn App.drag_drop(mut a: App, action: u32) -> bool {
+    let from_drag = a.drag_in is .Some(_)
+    let given_up = a.gave_up
+    let to = a.carry.to
+    let into = a.carry.into.clone()
+    // The trash takes nothing as a copy.
+    let copies = action == 1u32 || a.carry.copy
+    let paths = std.mem.replace(mut a.carry.paths, [])
+    a.carry = Carry {}
+    a.drag_in = .None
+    // With no action agreed, given up here, or nowhere that takes it, nothing is done.
+    if !from_drag || given_up || action == 0u32 || paths.len() == 0u64 || to is .None { return false }
+    let copy = action == 1u32
+    if to is .Side { row } {
+        let rows = a.side_rows()
+        if row >= rows.len() { return false }
+        if rows[row] is .Bin { return !copies && a.try_start(.Trash { paths }, Errand {}) }
+    }
+    if into.is_empty() { return false }
+    let at = if to is .Into { right, .. } { right } else { a.right }
+    // What is put there shows in the folder, not among what was found in it.
+    a.end_hunt(at)
+    a.try_start(.Put { from: paths, into, copy }, Errand {})
+}
+
+/// The drag over the window went away, or ended somewhere else.
+pub fn App.drag_left(mut a: App) {
+    // This window's own is still out there, and may come back.
+    if a.drag_in is .Some(d) && !d.own { a.gave_up = false }
+    a.drag_in = .None
+    a.carry = Carry {}
+}
+
+/// How this window's own drag out of the window ended: 1 out, 2 finished, 3 cancelled. While it is
+/// out the carry is left aside; when it ends the lent paths are forgotten, and Blodo moves nothing.
+pub fn App.drag_out(mut a: App, state: u32) -> bool {
+    if state == 1u32 {
+        // Back over the window it is carried again, and `drag_over` says where.
+        if !a.lent_out || !a.carry.going || !(a.drag_in is .None) { return false }
+        a.carry = Carry {}
+        return true
+    }
+    if state == 2u32 || state == 3u32 {
+        // Its end clears what was carried, if it was carried over the window and nothing is now.
+        a.gave_up = false
+        let stray = a.carry.going && a.drag_in is .None
+        if !a.lent_out && !stray { return false }
+        a.forget_lent()
+        if a.drag_in is .None { a.carry = Carry {} }
+        return true
+    }
+    false
+}
+
+/// The files an address list holds. Anything else in it, a web address among them, is left out.
+pub fn drag_files(text: str) -> Vec<std.path.OsPath> {
+    let bytes: [u8] = text
+    let out: Vec<std.path.OsPath> = []
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let end = std.bytes.find_byte(bytes, i, bytes.len, '\n')
+        let stop = if end > i && bytes[end - 1u64] == '\r' { end - 1u64 } else { end }
+        let line = bytes[i..stop]
+        i = end + 1u64
+        if line.len == 0u64 || line[0u64] == '#' { continue }
+        if std.bytes.starts_with(line, b"file:///") { out.push(std.path.OsPath.from_bytes(from_percent(line[7u64..line.len]).view_of())) }
+        else if line[0u64] == '/' { out.push(std.path.OsPath.from_bytes(line)) }
+    }
+    out
+}
+
+/// The folder they all come from, when they all come from one, which is where dropping them does
+/// nothing.
+fn common_folder(paths: Vec<std.path.OsPath>) -> std.path.OsPath {
+    if paths.len() == 0u64 { return std.path.OsPath.new() }
+    let from = parent_of(paths[0u64].clone())
+    for p in paths { if parent_of(p) != from { return std.path.OsPath.new() } }
+    from
+}
+
+// Finding where it would go
+
+/// Where what is carried would go from `x`, `y` of the window, if it can go anywhere. The folder is
+/// kept with it, so that letting go takes what the label says.
+fn App.carry_where(mut a: App, x: f32, y: f32) -> CarryTo {
+    a.carry.into = std.path.OsPath.new()
+    // There is nowhere for it out of the window, the side bar included.
+    if a.out_of_window(x, y) { return .None }
+    // With a card or a menu open there is nowhere either.
+    if !(a.mode is .Browse) && !(a.mode is .Side { .. }) { return .None }
+    // The side bar goes first: it is left of both panes.
+    if a.side() > 0.0 && x < a.side() {
+        let row = a.side_row_at(y)
+        if row == NONE { return .None }
+        let rows = a.side_rows()
+        if row >= rows.len() { return .None }
+        // The trash takes nothing as a copy: it would trash what was to be copied.
+        if rows[row] is .Bin { return if a.carry.copy { .None } else { .Side { row } } }
+        let into = a.side_path(rows[row])
+        if !a.carry_ok(into) { return .None }
+        a.carry.into = into
+        return .Side { row }
+    }
+    let .Some(right) = a.half_at(x) else { return .None }
+    if !a.pane_takes(right) { return .None }
+    let row = a.row_under(right, x, y)
+    if row != NONE && a.is_dir_in(right, row) {
+        // A folder of either pane takes it, unless it is one of them or inside one of them, and then
+        // it is not made to.
+        let into = a.entry_of(right, row)
+        if !a.carry_ok(into.clone()) { return .None }
+        a.carry.into = into
+        return .Into { right, row }
+    }
+    // Elsewhere the other pane takes it in the folder it shows. In this one, unless the files come
+    // from another program, there is nothing.
+    if right == a.carry.right && !a.carry.foreign { return .None }
+    let here = a.folder_shown(right)
+    if !a.carry_ok(here.clone()) { return .None }
+    a.carry.into = here
+    .Into { right, row: NONE }
+}
+
+/// Whether the files were given up here. A drag the desktop still has over the window is refused
+/// from then on, until it ends.
+fn App.give_up(mut a: App) {
+    a.carry = Carry {}
+    a.unlend()
+    if a.drag_in is .Some(_) || a.lent_out { a.gave_up = true }
+}
+
+/// Takes back the files if the desktop has not been asked to take them out yet.
+fn App.unlend(mut a: App) {
+    if a.lend_waits() { a.forget_lent() }
+}
+
+/// Whether the desktop has still to be asked. Until it is, another window may be over the place.
+fn App.lend_waits(a: App) -> bool {
+    for w in a.wants { if w is .Lend { .. } { return true } }
+    false
+}
+
+/// Whether the folder can take what is carried: not one of them, nor inside one of them, nor the one
+/// they are already in.
+fn App.carry_ok(a: App, into: std.path.OsPath) -> bool {
+    if into.is_empty() || into == a.carry.from { return false }
+    let here = into.view_of()
+    for q in a.carry.paths { if is_under(here, q.view_of()) { return false } }
+    true
+}
+
+/// Whether the pane on some side has a folder on screen that can take it.
+fn App.pane_takes(a: App, right: bool) -> bool {
+    let p = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return false }
+    p.opened && p.trip is .None && !p.in_bin()
+}
+
+/// Which pane a point of the window is in.
+fn App.half_at(a: App, x: f32) -> Option<bool> {
+    if !a.two() { return .Some(a.right) }
+    if x >= a.pane_x(true) && x < a.pane_x(true) + a.pane_w(true) { return .Some(true) }
+    if x >= a.side() && x < a.side() + a.pane_w(false) { return .Some(false) }
+    .None
+}
+
+/// The row of the pane on some side under a point of the window, or `NONE`.
+fn App.row_under(a: App, right: bool, x: f32, y: f32) -> u64 {
+    let top = a.list_y()
+    if y < top || y > top + a.list_h() { return NONE }
+    let right_in = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return NONE }
+    a.row_in(right_in, right, x - a.pane_x(right), y - top)
+}
+
+/// The folder that the pane on some side shows.
+fn App.folder_shown(a: App, right: bool) -> std.path.OsPath {
+    if right == a.right { return a.pane.page.path.clone() }
+    if a.other is .Some(q) { q.page.path.clone() } else { std.path.OsPath.new() }
+}
+
+/// The path of the entry of a row of the pane on some side.
+fn App.entry_of(a: App, right: bool, row: u64) -> std.path.OsPath {
+    let p = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return std.path.OsPath.new() }
+    if row >= p.rows.len() { return std.path.OsPath.new() }
+    p.page.entry(p.rows[row].to_u64())
+}
+
+/// Whether the row of the pane on some side is a folder.
+fn App.is_dir_in(a: App, right: bool, row: u64) -> bool {
+    let p = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return false }
+    if row >= p.rows.len() { return false }
+    p.page.list.is_dir(p.rows[row].to_u64())
+}
+
+/// Nobody waits for what was searched in the pane on some side: what is put there will show.
+fn App.end_hunt(mut a: App, right: bool) {
+    if right == a.right || !a.two() {
+        a.stop_hunt(false)
+        return
+    }
+    let stance = a.lean_over()
+    a.stop_hunt(false)
+    a.sit_back(move stance)
+}
+
+/// The row of the side bar under `y` of the window, or `NONE`.
+fn App.side_row_at(a: App, y: f32) -> u64 {
+    let (tops, _tall) = a.side_geometry()
+    let at = match a.mode { .Side { at } => at, _ => NONE }
+    let skip = if at == NONE { 0u64 } else { a.side_skip(tops, at) }
+    let base = if a.two() { 0.0 } else { BAR }
+    let push = if skip > 0u64 && skip < tops.len() { tops[skip].0 } else { 0.0 }
+    let down = y - base - SIDE_TOP + push
+    let room = a.side_room() - SIDE_TOP - SIDE_END
+    if down < push || down > push + room { return NONE }
+    let rows = a.side_rows()
+    for i in skip..tops.len() {
+        if i >= rows.len() { break }
+        let (top, h) = tops[i]
+        if down >= top && down < top + h { return i }
+    }
+    NONE
+}

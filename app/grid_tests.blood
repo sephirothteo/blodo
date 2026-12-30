@@ -161,23 +161,19 @@ test "from the list to the grid and back the place is not lost" {
     assert is_whole(b, 399u64) && b.pane.scroll <= b.furthest()
 }
 
-test "the pointer selects in the grid as in the list" {
+test "in the grid the pointer takes a tile, and what is left around them belongs to nobody" {
     let a = laid(many(18u64))
     let _ = a.resize(FIVE)
     let p = a.plan()
     let (x, y) = middle(p.at(6u64, 0.0))
     a.press(x, y, .Left, 1u32, PLAIN_KEYS)
-    assert a.pane.cursor == 6u64 && a.pane.count == 1u64
-    // Those between, in the order they are read.
+    assert a.pane.cursor == 6u64 && a.pane.count == 1u64 && a.holds()
+    // A tile goes with the pointer, and nothing else is selected on the way.
     let (to_x, to_y) = middle(p.at(12u64, 0.0))
-    a.drag_to(to_x, to_y)
-    assert a.pane.count == 7u64 && a.pane.cursor == 12u64
-    // Out of the list it is the nearest.
-    a.drag_to(-50.0, -50.0)
-    assert a.pane.cursor == 0u64 && a.pane.count == 7u64
-    a.drag_to(9_999.0, 9_999.0)
-    assert a.pane.cursor == 17u64 && a.pane.count == 12u64
-    a.release(true)
+    a.drag_to(to_x, to_y, ui.Mods {})
+    assert a.carrying() && a.pane.count == 1u64 && a.pane.cursor == 6u64
+    a.release(true, ui.Mods {})
+    assert !a.holds() && a.pane.count == 1u64
     // What is left around them belongs to nobody.
     a.press(p.at(7u64, 0.0).x, y, .Left, 1u32, PLAIN_KEYS)
     assert a.pane.count == 0u64 && a.pane.cursor == NONE
@@ -185,7 +181,7 @@ test "the pointer selects in the grid as in the list" {
     let _ = a.resize(ui.Size { w: 980.0, h: 400.0 })
     a.press(a.list_w() - 4.0, 1.0, .Left, 1u32, PLAIN_KEYS)
     assert a.drag is .Thumb { grip: _ }
-    a.drag_to(a.list_w() - 4.0, 9_999.0)
+    a.drag_to(a.list_w() - 4.0, 9_999.0, ui.Mods {})
     assert a.pane.scroll == a.furthest() && is_whole(a, 17u64)
 }
 
@@ -270,6 +266,43 @@ test "grid zoom accumulates precise movement and stops at both limits" {
     a.zoom_grid(59.0, true)
     a.zoom_grid(-60.0, true)
     assert a.plan().h > small.h
+}
+
+/// The pane on one side, where there are two.
+priv fn pane_on(a: App, right: bool) -> Pane {
+    if right == a.right { return a.pane.clone() }
+    let there = a.other.clone()
+    let .Some(p) = there else { return a.pane.clone() }
+    p
+}
+
+test "the rows of both panes are where they are drawn, with an unequal split" {
+    let a = opened(many(40u64))
+    a.take(.Split)
+    answer(mut a, "/casa", many(40u64), 1)
+    a.split = 0.3
+    let _ = a.resize(ui.Size { w: 1_340.0, h: 760.0 })
+    for grid in [false, true] {
+        a.show_as(grid)
+        for right in [false, true] {
+            let p = pane_on(a, right)
+            let plan = a.plan_in(right)
+            // Neither pane draws with the width of the other.
+            assert plan.w <= a.pane_w(right)
+            assert a.pane_w(right) >= PANE_LEAST
+            assert a.pane_w(false) < a.pane_w(true)
+            let b = plan.at(1u64, p.scroll)
+            let (x, y) = middle(b)
+            assert a.row_in(p, right, x, y) == 1u64
+            let first = plan.at(0u64, p.scroll)
+            let (x, y) = middle(first)
+            assert a.row_in(p, right, x, y) == 0u64
+            // What shows is of its own list.
+            let (from, to) = a.sight_of(p, right)
+            assert from == 0u64 && to > 2u64
+            assert a.furthest_in(p, right) > 0.0
+        }
+    }
 }
 
 test "grid zoom survives reopening the window" {

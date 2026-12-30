@@ -129,7 +129,7 @@ test "chrome replay follows selection, notices, tab switches, fields and viewpor
     assert w.rect_of(name_id(false)) is .Some(_)
     a.start_path()
     same_chrome(a, mut w, mut sh)
-    assert w.rect_of(path_id()) is .Some(_)
+    assert w.rect_of(path_id(a)) is .Some(_)
     a.mode = .Browse
     a.pane.query.set("first")
     a.refilter()
@@ -238,6 +238,369 @@ test "Ctrl wheel resizes the grid and its requested pictures" {
     assert a.plan() == before && a.pane.goal == goal
     assert ui.engine.dispatch_host_event(ui.engine.HostEvent { mods: 0u32, b: -384, ..up }, mut w, mut a)
     assert a.plan() == before && a.pane.goal > goal
+}
+
+test "alt with 1 or 2 changes the view, and the digit alone filters" {
+    let a = hung(photos(20u64))
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let digit = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 4u32, a: 0, b: 49, t_ns: 0u64 }
+    assert ui.engine.dispatch_host_event(digit, mut w, mut a)
+    assert !a.settings.grid && a.pane.query.value == ""
+    assert ui.engine.dispatch_host_event(ui.engine.HostEvent { b: 50, ..digit }, mut w, mut a)
+    assert a.settings.grid && a.pane.query.value == ""
+    let _ = ui.engine.dispatch_host_event(ui.engine.HostEvent { b: 50, mods: 0u32, ..digit }, mut w, mut a)
+    assert a.settings.grid && a.pane.query.value == "2"
+}
+
+test "the foot shows pictures instead of words, and each one does what it says" {
+    let a = chrome_fixture(20u64)
+    let _ = a.resize(ui.Size { w: 1_600.0, h: 760.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    w.invalidate()
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let foot = ui.key("root").child("all").child("foot")
+    for key in ["list", "grid", "panes", "panel", "help", "settings"] { assert w.rect_of(foot.child(key)) is .Some(_) }
+    let middle: fn(ui.Rect) -> (f32, f32) = { at => (at.x + at.w / 2.0, at.y + at.h / 2.0) }
+    // One of the two is on, and pressing it switches to the other.
+    assert !a.settings.grid
+    let .Some(grid) = w.rect_of(foot.child("grid")) else { assert false; return }
+    let (x, y) = middle(grid)
+    w.input(mut a, .Move { x, y })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.hovered() == foot.child("grid")
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert a.settings.grid
+    let .Some(list) = w.rect_of(foot.child("list")) else { assert false; return }
+    let (x, y) = middle(list)
+    w.input(mut a, .Move { x, y })
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert !a.settings.grid
+    // Two panes, and the panel on the right.
+    assert !a.two()
+    let .Some(panes) = w.rect_of(foot.child("panes")) else { assert false; return }
+    let (x, y) = middle(panes)
+    w.input(mut a, .Move { x, y })
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert a.two()
+    let .Some(panel) = w.rect_of(foot.child("panel")) else { assert false; return }
+    let (x, y) = middle(panel)
+    assert !a.panel
+    w.input(mut a, .Move { x, y })
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert a.panel
+    // It is kept for next time.
+    assert wishes(mut a).contains("ajusta panel = yes")
+    let .Some(panel) = w.rect_of(foot.child("panel")) else { assert false; return }
+    let (x, y) = middle(panel)
+    w.input(mut a, .Move { x, y })
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    assert !a.panel && wishes(mut a).contains("ajusta panel = no")
+    // The keys and the settings still open from there.
+    let .Some(settings) = w.rect_of(foot.child("settings")) else { assert false; return }
+    let (x, y) = middle(settings)
+    w.input(mut a, .Move { x, y })
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    assert a.mode is .Settings { .. }
+    // The keys open from there too. A card that has just gone may still hold the pointer, so a fresh
+    // scene is what presses it.
+    a.mode = .Browse
+    a.focus = .List
+    let w2 = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh2 = ChromeCapture {}
+    let _ = w2.step_outline_with(a, mut sh2, ui.OutlineText {}, draw)
+    let .Some(help) = w2.rect_of(foot.child("help")) else { assert false; return }
+    let (x, y) = middle(help)
+    w2.input(mut a, .Move { x, y })
+    w2.input(mut a, .Down { x, y })
+    w2.input(mut a, .Up { x, y })
+    assert a.mode is .Help
+}
+
+test "the row the keyboard is on shows in a short side bar" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 420.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    a.side_focus()
+    let walk = ui.key("root").child("all").child("mid").child("side").child("walk")
+    // The last disk is under the edge until the keyboard gets to it, and the first place comes back.
+    a.key(.End, PLAIN_KEYS)
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let .Some(last) = w.rect_of(walk.child("drive").index(2u64)) else { assert false; return }
+    assert last.y >= BAR && last.y + last.h <= a.size.h - FOOT
+    a.key(.Home, PLAIN_KEYS)
+    w.invalidate()
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let .Some(first) = w.rect_of(walk.child("place").index(0u64)) else { assert false; return }
+    assert first.y == BAR + SIDE_TOP
+}
+
+test "F6 walks the side bar, and Enter and Esc leave it" {
+    let a = chrome_fixture(20u64)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    // It starts on the place the folder on screen is in.
+    w.input(mut a, .Key { key: .F { n: 6u8 }, mods: ui.Mods {} })
+    assert a.mode is .Side { at } && at == 5u64
+    w.input(mut a, .Key { key: .End, mods: ui.Mods {} })
+    assert a.mode is .Side { at } && at == a.side_rows().len() - 1u64
+    w.input(mut a, .Key { key: .Home, mods: ui.Mods {} })
+    assert a.mode is .Side { at } && at == 0u64
+    w.input(mut a, .Key { key: .Down, mods: ui.Mods {} })
+    assert a.mode is .Side { at } && at == 1u64
+    // Enter opens it in the pane with the focus, and the list has the keys again.
+    let _ = wishes(mut a)
+    w.input(mut a, .Key { key: .Enter, mods: ui.Mods {} })
+    assert a.mode is .Browse
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.focused() == list_id(a.right)
+    assert wishes(mut a) == "lee /home/test/Desktop"
+    // Esc goes back without doing anything.
+    let _ = wishes(mut a)
+    w.input(mut a, .Key { key: .F { n: 6u8 }, mods: ui.Mods {} })
+    assert a.mode is .Side { .. }
+    w.input(mut a, .Key { key: .Escape, mods: ui.Mods {} })
+    assert a.mode is .Browse && wishes(mut a) == ""
+    // Where the side bar does not show, F6 does nothing.
+    let _ = a.resize(ui.Size { w: 600.0, h: 700.0 })
+    w.input(mut a, .Key { key: .F { n: 6u8 }, mods: ui.Mods {} })
+    assert a.mode is .Browse
+}
+
+test "F6 from the side bar goes back to the list, whoever asks" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })
+    a.side_focus()
+    assert a.mode is .Side { .. }
+    // The same command again, with the keys already in the side bar.
+    a.side_focus()
+    assert a.mode is .Browse && a.focus is .List
+}
+
+/// Types in the field that has the keys, as the window does with a commit.
+priv fn typed_text(text: str) -> ui.FieldChange {
+    let empty = ui.TextField {}
+    ui.FieldChange { operation: .Type, selection: empty.selection, text: text.clone() }
+}
+
+test "the palette finds a command by any word, without case or accents, and does it" {
+    let a = chrome_fixture(20u64)
+    a.speak(.Spanish)
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    w.input(mut a, .Key { key: .Char { ch: 112u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    assert a.mode is .Commands { .. }
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    // Every word has to be in the name, and accents do not count.
+    a.commands_write(typed_text("pestana"))
+    assert a.field.value == "pestana"
+    assert a.commands().len() > 20u64
+    let cmds = a.commands_now()
+    assert cmds.len() > 0u64
+    let at: u64 = NONE
+    for i in 0u64..cmds.len() { if cmds[i].label == "pestaña nueva" { at = i } }
+    assert at != NONE
+    // What is not there leaves nothing, whatever its case.
+    a.field.set("NO EXISTE")
+    assert a.commands_now().len() == 0u64
+    a.field.set("pestana")
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.focused() == commands_field_id()
+    assert a.commands_now()[0u64].label == "pestaña nueva"
+    let before = a.pane.tabs.len()
+    w.input(mut a, .Key { key: .Enter, mods: ui.Mods {} })
+    assert a.mode is .Browse && a.pane.tabs.len() == before + 1u64
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    // Esc closes it, and so does a click outside.
+    w.input(mut a, .Key { key: .Char { ch: 112u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    assert a.mode is .Commands { .. }
+    w.input(mut a, .Key { key: .Escape, mods: ui.Mods {} })
+    assert a.mode is .Browse
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    w.input(mut a, .Key { key: .Char { ch: 112u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    w.input(mut a, .Down { x: 4.0, y: 4.0 })
+    assert a.mode is .Browse
+}
+
+test "the steps of the path fit in a pane 238 wide, clear of its filter" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_000.0, h: 700.0 })
+    a.take(.Split)
+    a.split = 0.3
+    let _ = a.resize(ui.Size { w: 1_000.0, h: 700.0 })
+    assert a.pane_w(false) == PANE_LEAST
+    // The filter is narrower there, and the arrows leave only the one up.
+    assert query_wide(PANE_LEAST) == 90.0
+    let room = crumbs_room(PANE_LEAST)
+    assert room > 0.0 && room + query_wide(PANE_LEAST) + 34.0 + 48.0 <= PANE_LEAST
+    // The last step always stays, and the rest make way for it.
+    let list = a.crumbs(a.pane)
+    assert list.len() > 3u64
+    let (first, from) = crumbs_that_fit(list, room + ADVANCE + 5.0)
+    assert from > 0u64 || first
+    assert from + 1u64 == list.len()
+}
+
+test "with two panes each has its own bar, and none is across the window" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let all = ui.key("root").child("all")
+    let across = all.child("bar")
+    let main = all.child("mid").child("main").child("bar")
+    assert w.rect_of(across) is .Some(_) && w.rect_of(main) is .None
+    a.take(.Split)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })
+    w.invalidate()
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(across) is .None
+    assert w.rect_of(main) is .Some(_)
+    assert w.rect_of(all.child("mid").child("beside").child("bar")) is .Some(_)
+    // Each filter is its own, and the one with the focus is the one asked for.
+    assert w.rect_of(main.child("query")) is .Some(_)
+    assert w.rect_of(query_id(a)) is .Some(_)
+    assert query_id(a) == all.child("mid").child("beside").child("bar").child("query")
+}
+
+test "the panel sits on the right edge, from the bar down to the foot" {
+    let a = chrome_fixture(4u64)
+    a.take(.Panel)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let .Some(at) = w.rect_of(ui.key("root").child("all").child("mid").child("panel")) else {
+        assert false
+        return
+    }
+    assert at.w == PANEL_DEFAULT && at.x == a.size.w - PANEL_DEFAULT
+    assert at.y == BAR && at.h == a.size.h - BAR - FOOT
+    // With two panes it starts at the top of the window.
+    a.take(.Split)
+    let _ = a.resize(ui.Size { w: 1_400.0, h: 760.0 })
+    w.invalidate()
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let .Some(at) = w.rect_of(ui.key("root").child("all").child("mid").child("panel")) else {
+        assert false
+        return
+    }
+    assert at.y == 0.0 && at.h == a.size.h - FOOT
+}
+
+test "a line between the panels can be grabbed with the pointer, and let go" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_200.0, h: 700.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let x = a.side() - 1.0
+    let y = 300.0
+    w.input(mut a, .Move { x, y })
+    w.input(mut a, .Down { x, y })
+    assert a.drag is .Line { line: .Side }
+    // It follows the pointer, in the window and not in the panel it moves.
+    w.input(mut a, .Move { x: 340.0, y })
+    assert a.side() == 340.0
+    w.input(mut a, .Up { x: 340.0, y })
+    assert a.drag is .None && wishes(mut a) == "ajusta side_width = 340"
+}
+
+test "the new keys do what they say, and none takes the letters of a field" {
+    let a = chrome_fixture(20u64)
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    // A list or a grid.
+    w.input(mut a, .Key { key: .Char { ch: 50u32 }, mods: ui.Mods { opt: true } })
+    assert a.settings.grid
+    w.input(mut a, .Key { key: .Char { ch: 49u32 }, mods: ui.Mods { opt: true } })
+    assert !a.settings.grid
+    // The pictures as large as the wheel makes them.
+    let before = a.settings.grid_scale
+    w.input(mut a, .Key { key: .Char { ch: 61u32 }, mods: ui.Mods { cmd: true } })
+    assert a.settings.grid_scale > before
+    w.input(mut a, .Key { key: .Char { ch: 45u32 }, mods: ui.Mods { cmd: true } })
+    assert a.settings.grid_scale == before
+    // The panel on the right.
+    w.input(mut a, .Key { key: .Char { ch: 105u32 }, mods: ui.Mods { cmd: true } })
+    assert a.panel
+    w.input(mut a, .Key { key: .Char { ch: 105u32 }, mods: ui.Mods { cmd: true } })
+    assert !a.panel
+    // The line between the panes, and then the one of the panel, and the side bar's.
+    a.take(.Split)
+    let _ = a.resize(ui.Size { w: 1_340.0, h: 760.0 })
+    let left = a.pane_w(false)
+    w.input(mut a, .Key { key: .Right, mods: ui.Mods { cmd: true, shift: true } })
+    assert a.pane_w(false) == left + 40.0
+    w.input(mut a, .Key { key: .Left, mods: ui.Mods { cmd: true, shift: true } })
+    assert a.pane_w(false) == left
+    // Letters still go where they are written.
+    assert !uses_key(.Char { ch: 61u32 }, ui.Mods { cmd: true })
+    assert !uses_key(.Char { ch: 105u32 }, ui.Mods { cmd: true })
+    assert !uses_key(.Char { ch: 49u32 }, ui.Mods { opt: true })
+    assert !uses_key(.Char { ch: 112u32 }, ui.Mods { cmd: true, shift: true })
+    let letter: ui.KeyIn = .Char { ch: 97u32 }
+    assert !uses_key(letter, ui.Mods {})
+}
+
+test "typing in the filter of the other pane filters that one, from its first letter" {
+    let a = chrome_fixture(20u64)
+    a.take(.Split)
+    assert a.right
+    let _ = a.cross()
+    assert !a.right
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let field = ui.Id.root().child("root").child("all").child("mid").child("beside").child("bar").child("query")
+    let .Some(at) = w.rect_of(field) else {
+        assert false
+        return
+    }
+    let x = at.x + 12.0
+    let y = at.y + at.h / 2.0
+    w.input(mut a, .Down { x, y })
+    w.input(mut a, .Up { x, y })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    // It is that pane which filters, and it takes the focus.
+    if a.other is .Some(_) {
+        let (focused, other) = if a.right { (a.pane.query.value.clone(), q_value(a)) } else { (q_value(a), a.pane.query.value.clone()) }
+        assert focused.len == 0u64 && other.len == 0u64
+    }
+    w.input(mut a, .Commit { text: "pro", composed: false })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert a.right && a.pane.query.value == "pro"
+    assert q_value(a).len == 0u64
+    // The caret is where it was, so the next letter goes after the others.
+    w.input(mut a, .Commit { text: "j", composed: false })
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    assert a.pane.query.value == "proj"
+}
+
+/// What the pane without the focus has written in its filter.
+priv fn q_value(a: App) -> str {
+    let .Some(p) = a.other else { return "" }
+    p.query.value.clone()
 }
 
 /// Where the filter marks a name, as `from` and `len`, or where it does not.

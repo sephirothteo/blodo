@@ -47,6 +47,18 @@ pub fn Drive.label(d: Drive, t: Texts) -> str {
     else { shown_name(leaf(d.path)) }
 }
 
+/// Whether a disk is another computer's, which the side bar keeps apart from those of this one.
+pub fn drive_is_network(d: Drive) -> bool { d.far || d.gvfs }
+
+/// The disks of the side bar in the order they are drawn: those of this computer, then the network.
+/// Each is its place among all of them, so a click on it still leads to the same disk.
+pub fn drive_order(drives: Vec<Drive>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..drives.len() { if !drive_is_network(drives[i]) { out.push(i) } }
+    for i in 0u64..drives.len() { if drive_is_network(drives[i]) { out.push(i) } }
+    out
+}
+
 /// How full the disk is, from 0 to 1, as `df` counts it: space kept for root is not free.
 pub fn Drive.fill(d: Drive) -> f32 {
     let all = d.used + d.free
@@ -307,4 +319,157 @@ fn disk_bins(top: std.path.OsPath) -> Vec<std.path.OsPath> needs { Sys } {
     let out: Vec<std.path.OsPath> = []
     for way in [".Trash-$uid/files", ".Trash/$uid/files"] { if look(top.join(way).view_of(), true) is .Some(_) { out.push(top.join(way)) } }
     out
+}
+
+// The keyboard in the side bar
+
+/// One of the rows of the side bar that can be walked to: a place, the trash, or a disk.
+@derive(Copy, Eq)
+pub enum SideRow { Place { ix: u64 }, Bin, Drive { ix: u64 } }
+
+/// How tall each kind of row is, in the side bar.
+pub const SIDE_PLACE_H: f32 = 32.0
+pub const SIDE_DRIVE_H: f32 = 60.0
+pub const SIDE_HEAD_H: f32 = 24.0
+/// What the side bar keeps between the homes of the row.
+priv const SIDE_GAP: f32 = 8.0
+priv const SIDE_SEAM: f32 = 14.0
+/// What it keeps above them, and under the last one.
+pub const SIDE_TOP: f32 = 10.0
+pub const SIDE_END: f32 = 8.0
+
+/// Where the first favourite is, or the number of places when there is none.
+pub fn App.side_own(a: App) -> u64 {
+    let own: u64 = 0u64
+    while own < a.places.len() && !(a.places[own].what is .Favourite) { own += 1u64 }
+    own
+}
+
+/// The rows of the side bar the keyboard walks, in the order they are drawn.
+pub fn App.side_rows(a: App) -> Vec<SideRow> {
+    let out: Vec<SideRow> = []
+    for i in 0u64..a.places.len() { out.push(.Place { ix: i }) }
+    out.push(.Bin)
+    for i in drive_order(a.drives) { out.push(.Drive { ix: i }) }
+    out
+}
+
+/// The place of every row of that walk within what scrolls, and its height, and how tall the whole
+/// of it is.
+pub fn App.side_geometry(a: App) -> (Vec<(f32, f32)>, f32) {
+    let out: Vec<(f32, f32)> = []
+    let y: f32 = 0.0
+    let own = a.side_own()
+    for i in 0u64..=a.places.len() {
+        if i == a.places.len() || i == own { y += SIDE_GAP }
+        out.push((y, SIDE_PLACE_H))
+        y += SIDE_PLACE_H
+    }
+    y += SIDE_SEAM
+    y += SIDE_HEAD_H
+    let order = drive_order(a.drives)
+    for net in [false, true] {
+        for k in 0u64..order.len() {
+            if drive_is_network(a.drives[order[k]]) != net { continue }
+            out.push((y, SIDE_DRIVE_H))
+            y += SIDE_DRIVE_H
+        }
+        if !net { y += SIDE_GAP + SIDE_HEAD_H }
+    }
+    (move out, y)
+}
+
+/// How much of the side bar shows.
+fn App.side_room(a: App) -> f32 {
+    let top = if a.two() { 0.0 } else { BAR }
+    std.num.max(a.size.h - top - FOOT, 1.0)
+}
+
+/// How many of the first rows are left out so that the one the keyboard is on shows whole.
+fn App.side_skip(a: App, tops: Vec<(f32, f32)>, at: u64) -> u64 {
+    if at >= tops.len() { return 0u64 }
+    let room = a.side_room() - SIDE_TOP - SIDE_END
+    let (top, h) = tops[at]
+    let skip: u64 = 0u64
+    while skip < at && top + h - (if skip == 0u64 { 0.0 } else { tops[skip].0 }) > room { skip += 1u64 }
+    skip
+}
+
+/// The path a row leads to, empty for the trash.
+fn App.side_path(a: App, row: SideRow) -> std.path.OsPath {
+    match row {
+        .Place { ix } => if ix < a.places.len() { a.places[ix].path.clone() } else { std.path.OsPath.new() }
+        .Bin => std.path.OsPath.new()
+        .Drive { ix } => if ix < a.drives.len() { a.drives[ix].path.clone() } else { std.path.OsPath.new() }
+    }
+}
+
+/// F6: the keyboard walks the side bar, if it shows, and goes back to the list from there.
+pub fn App.side_focus(mut a: App) {
+    if a.side() == 0.0 { return }
+    if a.mode is .Side { .. } {
+        a.mode = .Browse
+        a.focus = .List
+        return
+    }
+    if !(a.mode is .Browse) { return }
+    // It starts on the place the folder on screen is in, the deepest one, or on the first.
+    let at: u64 = 0u64
+    let here = a.pane.page.path.view_of()
+    let inside = NONE
+    for i in 0u64..a.places.len() {
+        let p = a.places[i].path.view_of()
+        if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
+    }
+    if inside != NONE { at = inside }
+    a.mode = .Side { at }
+    a.pane.over = NONE
+    a.focus = .List
+}
+
+/// Opens the row the keyboard is on, in the pane with the focus, or in a tab behind it.
+fn App.open_side_row(mut a: App, row: SideRow, behind: bool) {
+    let path = a.side_path(row)
+    a.mode = .Browse
+    a.focus = .List
+    if behind { a.open_behind(path) } else { a.go(path) }
+}
+
+/// The menu of the row the keyboard is on.
+fn App.side_row_menu(mut a: App, row: SideRow, at: u64) {
+    let (tops, _tall) = a.side_geometry()
+    let (top, _h): (f32, f32) = if at < tops.len() { tops[at] } else { (0.0, 0.0) }
+    let skip = a.side_skip(tops, at)
+    let push = if skip == 0u64 { 0.0 } else { tops[skip].0 }
+    let base = if a.two() { 0.0 } else { BAR }
+    let y = base + SIDE_TOP + top - push
+    a.mode = .Browse
+    a.side_menu(a.side_path(row), 30.0, y)
+}
+
+/// A key while the keyboard walks the side bar.
+pub fn App.side_key(mut a: App, key: ui.KeyIn, mods: ui.Mods, at: u64) {
+    let rows = a.side_rows()
+    let n = rows.len()
+    match key {
+        .Escape | .Right => { a.mode = .Browse; a.focus = .List }
+        .F { n: 6u8 } => {
+            a.mode = .Browse
+            a.focus = .List
+            // With shift it is what it always is: moving the selection to the other pane.
+            if mods.shift { a.key(key, mods) }
+        }
+        .Up => { if n > 0u64 { a.mode = .Side { at: std.num.min(at, n - 1u64).saturating_sub(1u64) } } }
+        .Down => { if n > 0u64 { a.mode = .Side { at: std.num.min(at + 1u64, n - 1u64) } } }
+        .Home => a.mode = .Side { at: 0u64 }
+        .End => { if n > 0u64 { a.mode = .Side { at: n - 1u64 } } }
+        .Enter => { if at < n { a.open_side_row(rows[at], mods.cmd) } }
+        .F { n: 10u8 } => { if at < n { a.side_row_menu(rows[at], at) } }
+        // Any other key goes back to the list, which does with it what it always does.
+        _ => {
+            a.mode = .Browse
+            a.focus = .List
+            a.key(key, mods)
+        }
+    }
 }

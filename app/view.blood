@@ -7,9 +7,9 @@ pub enum Msg {
     Key { key: ui.KeyIn, mods: ui.Mods }
     Type { text: str }
     Press { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
-    DragTo { x: f32, y: f32 }
+    DragTo { x: f32, y: f32, mods: ui.Mods = ui.Mods {} }
     /// `done` unless the pointer was taken away.
-    Release { done: bool }
+    Release { done: bool, mods: ui.Mods = ui.Mods {} }
     Hover { row: u64 }
     Wheel { dy: f32, precise: bool }
     ZoomGrid { dy: f32, precise: bool }
@@ -74,6 +74,25 @@ pub enum Msg {
     SideMenu { path: std.path.OsPath, x: f32, y: f32 }
     /// Opens another pane, or closes the one without the focus.
     Split
+    /// Shows or hides the panel on the right, with what is under the cursor.
+    Panel
+    /// The wheel over the panel.
+    PanelWheel { dy: f32, precise: bool }
+    /// A line between two panels was taken, moved, or let go, at `x` of the window.
+    Grip { line: Edge, clicks: u32, x: f32 }
+    GripTo { x: f32 }
+    GripOver { on: bool }
+    GripRelease { done: bool }
+    /// The keyboard goes to the side bar.
+    SideFocus
+    /// Opens the palette of commands, or goes on writing in it.
+    Commands
+    CommandWrite { change: ui.FieldChange }
+    ChooseCommand { ix: u64 }
+    /// Runs an entry that the menus have.
+    Run { act: Act }
+    /// Opens the card of connecting to a server.
+    Connect
     /// Goes to the other pane.
     Cross
     /// What happens in the pane on one side, when there are two.
@@ -84,8 +103,14 @@ pub const START: u32 = 0x4003u32
 
 /// The list on some side, which has the keyboard unless a field is being written.
 pub fn list_id(right: bool) -> ui.Id { ui.Id.root().child("root").child("all").child("mid").child(if right { "beside" } else { "main" }).child("clip").child("list") }
-pub fn query_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("query") }
-pub fn path_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("path") }
+/// Where the bar of a pane is: across the window with one pane, and in each half with two.
+fn pane_stem(a: App, right: bool) -> ui.Id {
+    let root = ui.Id.root().child("root").child("all")
+    if a.two() { root.child("mid").child(if right { "beside" } else { "main" }) } else { root }
+}
+
+pub fn query_id(a: App) -> ui.Id { pane_stem(a, a.right).child("bar").child("query") }
+pub fn path_id(a: App) -> ui.Id { pane_stem(a, a.right).child("bar").child("path") }
 pub fn name_id(right: bool) -> ui.Id { list_id(right).child("name").child("field") }
 /// The menu, the question, the settings or the preview, which take the keyboard while they cover the list.
 pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(match a.mode { .Menu { .. } => "menu", .Auth { .. } => "auth", .Settings { .. } => "settings", .Help => "help", .Preview => "preview", _ => "confirm" }) }
@@ -152,13 +177,18 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     let paper = v.style(ui.Style { bg: .Some(look.paper), clip_children: true })
     v.stack("root", ui.Box { h: .Fill, style: paper }) { mut v =>
         v.col("all", ui.Box { h: .Fill }) { mut v =>
-            bar(a, look, mut v)
+            // With two panes each has its own bar, and there is none across the window.
+            if !a.two() { bar(a, a.pane, false, look, mut v) }
             v.row("mid", ui.Box { h: .Fill }) { mut v =>
                 if a.side() > 0.0 { side(a, look, mut v) }
                 halves(a, look, mut v)
+                if a.panel_on() { panel(a, look, mut v) }
             }
             foot(a, look, mut v)
         }
+        grips(a, mut v)
+        // What the button is carrying, by the pointer, above the lists and out of their way.
+        if a.carrying() { carry_label(a, look, mut v) }
         match a.mode {
             .Menu { x, y, items, at, .. } => menu(look, x, y, items, at, mut v)
             .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
@@ -167,6 +197,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             .Batch { batch } => batch_card(a, look, batch, mut v)
             .Settings { at } => sheet(a, look, at, mut v)
             .Help => help(a, look, mut v)
+            .Commands { at } => palette(a, look, at, mut v)
             .Preview => glass(a, look, mut v)
             _ => ()
         }
@@ -180,6 +211,16 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Settings)
     v.key(.F { n: 1u8 }, ui.Mods {}, .Help)
     v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, .Split)
+    v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, .Panel)
+    v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true, shift: true }, .Commands)
+    v.key(.F { n: 6u8 }, ui.Mods {}, .SideFocus)
+    v.key(.Char { ch: 49u32 }, ui.Mods { opt: true }, .ShowAs { grid: false })
+    v.key(.Char { ch: 50u32 }, ui.Mods { opt: true }, .ShowAs { grid: true })
+    // The same step as the wheel over the grid, and the two ways of pressing the plus.
+    for (ch, shift) in [(61u32, false), (43u32, false), (43u32, true)] { v.key(.Char { ch }, ui.Mods { cmd: true, shift }, .ZoomGrid { dy: -1.0, precise: false }) }
+    v.key(.Char { ch: 45u32 }, ui.Mods { cmd: true }, .ZoomGrid { dy: 1.0, precise: false })
+    v.key(.Left, ui.Mods { cmd: true, shift: true }, .Key { key: .Left, mods: ui.Mods { cmd: true, shift: true } })
+    v.key(.Right, ui.Mods { cmd: true, shift: true }, .Key { key: .Right, mods: ui.Mods { cmd: true, shift: true } })
     for ch in [102u32, 103u32] { v.key(.Char { ch }, ui.Mods { cmd: true }, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }) }
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Ahead)
@@ -191,6 +232,24 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .TurnTab { back: true })
     // As in a browser, nine is the last one.
     for n in 0u64..9u64 { v.key(.Char { ch: 49u32 + n.to_u32() }, ui.Mods { cmd: true }, .ShowTab { ix: if n == 8u64 { a.pane.tabs.len() - 1u64 } else { n } }) }
+}
+
+/// The small label by the pointer that says what the button is carrying, and where it would go. It
+/// lies over everything and takes no input.
+priv fn carry_label(a: App, look: Look, mut v: ui.View<Msg>) {
+    let text = a.carry_text()
+    let w = std.num.min(letters(text).to_f32() * ADVANCE_SMALL + 20.0, a.size.w - 16.0)
+    let h = 24.0
+    // It stays inside the window, however near an edge the pointer is.
+    let x = std.num.min(std.num.max(a.carry.at_x + 14.0, 8.0), a.size.w - w - 8.0)
+    // Another program's drag has its own picture by the pointer, and the label goes below it.
+    let under = if a.carry.foreign { 84.0 } else { 18.0 }
+    let y = std.num.min(std.num.max(a.carry.at_y + under, 8.0), a.size.h - h - 8.0)
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("carry", ui.Box { h: .Fill, style }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: look.raised, radius: 4.0, border_w: 1.0, border_color: look.edge })
+        say(mut v, text, x + 10.0, y, w - 12.0, h - 1.0, look.text, font(SMALL))
+    }
 }
 
 /// The middle button opens in a tab behind this one what the left one opens here. In the side bar the
@@ -211,25 +270,34 @@ fn App.chrome_stamp(a: App) -> u64 {
 
 // The bar at the top
 
-priv fn bar(a: App, look: Look, mut v: ui.View<Msg>) {
+/// How wide the filter of a bar is, which gets narrower in a narrow pane.
+pub fn query_wide(w: f32) -> f32 { if w < 360.0 { 90.0 } else if w < 620.0 { 150.0 } else { 230.0 } }
+
+/// Below this a pane keeps only the arrow up, and no room for the two others.
+priv const BAR_LEAST: f32 = 330.0
+
+priv fn bar(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
+    let w = a.pane_w(right)
     let ground = v.style(ui.Style { bg: .Some(look.panel) })
     v.row("bar", ui.Box { h: .Fixed { pt: BAR }, align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: ground }) { mut v =>
-        block(mut v, 0.0, BAR - 1.0, a.size.w, 1.0, look.line)
-        arrow(look, "back", "‹", 30.0, a.pane.back.len() > 0u64, .Back, mut v)
-        arrow(look, "ahead", "›", 30.0, a.pane.ahead.len() > 0u64, .Ahead, mut v)
-        arrow(look, "up", "↑", 17.0, a.can_go_up(), .Up, mut v)
+        block(mut v, 0.0, BAR - 1.0, w, 1.0, look.line)
+        if w >= BAR_LEAST {
+            arrow(look, "back", "‹", 30.0, p.back.len() > 0u64, a.from(right, .Back), mut v)
+            arrow(look, "ahead", "›", 30.0, p.ahead.len() > 0u64, a.from(right, .Ahead), mut v)
+        }
+        arrow(look, "up", "↑", 17.0, p.can_go_up(), a.from(right, .Up), mut v)
         v.spacer("s1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-        if a.mode is .Path {
+        if a.mode is .Path && right == a.right {
             let hint = if a.connect_hint { a.t.remote.connect_hint } else { a.t.path_hint }
             v.text_field("path", hint, a.field, field_look(look, .Fill, look.blood, a.field.value.len == 0u64, mut v), { move c => .Written { change: move c } })
             v.on_key(.Enter, ui.Mods {}, .Accept)
-        } else { crumbs_row(a, look, mut v) }
+        } else { crumbs_row(a, p, right, look, mut v) }
         v.spacer("s2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-        let wide = if a.size.w < 760.0 { 150.0 } else { 230.0 }
-        let edge = if a.pane.query.value.len > 0u64 || a.pane.hunt.on { look.blood } else { look.line }
-        v.text_field("query", if a.pane.hunt.on { a.t.deep_hint } else { a.t.filter_hint }, a.pane.query, field_look(look, .Fixed { pt: wide }, edge, a.pane.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
+        let wide = query_wide(w)
+        let edge = if p.query.value.len > 0u64 || p.hunt.on { look.blood } else { look.line }
+        v.text_field("query", if p.hunt.on { a.t.deep_hint } else { a.t.filter_hint }, p.query, field_look(look, .Fixed { pt: wide }, edge, p.query.value.len == 0u64, mut v), { move c => a.from(right, .Query { change: move c }) })
         v.on_input { move e => match e.kind {
-            .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown | .F { n: 3u8 } => .Send(.Key { key, mods: e.mods }), _ => .Pass }
+            .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown | .F { n: 3u8 } => .Send(a.from(right, .Key { key, mods: e.mods })), _ => .Pass }
             _ => .Pass
         } }
     }
@@ -255,10 +323,10 @@ priv fn arrow(look: Look, key: str, sign: str, size: f32, on: bool, move msg: Ms
 /// A step of the path on screen.
 pub struct Crumb { label: str, path: std.path.OsPath }
 
-/// The way to the folder on screen, from the closest place that has a name.
-pub fn App.crumbs(a: App) -> Vec<Crumb> {
-    if a.in_bin() { return [Crumb { label: a.t.bin.clone(), path: std.path.OsPath.new() }] }
-    let path = a.pane.page.path.view_of()
+/// The way to the folder on screen in one pane, from the closest place that has a name.
+pub fn App.crumbs(a: App, p: Pane) -> Vec<Crumb> {
+    if p.in_bin() { return [Crumb { label: a.t.bin.clone(), path: std.path.OsPath.new() }] }
+    let path = p.page.path.view_of()
     let root = Crumb { label: a.t.system.clone(), path: std.path.OsPath.from_str("/") }
     for d in a.drives {
         if d.path.len() > root.path.len() && is_under(path, d.path.view_of()) { root = Crumb { label: d.label(a.t), path: d.path.clone() } }
@@ -314,18 +382,29 @@ pub fn crumbs_that_fit(list: Vec<Crumb>, room: f32) -> (bool, u64) {
     (true, from)
 }
 
-priv fn crumbs_row(a: App, look: Look, mut v: ui.View<Msg>) {
+/// How much room the steps of the path have in the bar of a pane `w` wide.
+pub fn crumbs_room(w: f32) -> f32 {
+    let narrow = w < BAR_LEAST
+    let arrows = if narrow { 34.0 } else { 34.0 * 3.0 }
+    let gaps = if narrow { 16.0 } else { 24.0 }
+    // The bar keeps 12 on each side, the two spacers take 4 each, and the filter has its own width.
+    let taken = 24.0 + arrows + 8.0 + gaps + query_wide(w)
+    std.num.max(w - taken - 10.0, 0.0)
+}
+
+priv fn crumbs_row(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
     let pill = v.style(ui.Style { bg: .Some(look.paper), border_w: 1.0, border: .Some(look.line), hover_border: .Some(look.edge), radius: 3.0, clip_children: true })
-    let rev = ui.Stamp.stamp((a.chrome_stamp(), a.pane.page.path.view_of(), a.home.view_of(), a.drives.len()))
+    let w = a.pane_w(right)
+    // The one without the focus is drawn more quietly, which its stamp has to say.
+    let rev = ui.stamp_mix(ui.Stamp.stamp((a.chrome_stamp(), w, right == a.right)), ui.Stamp.stamp((p.page.path.view_of(), a.home.view_of(), a.drives.len())))
     for d in a.drives {
         let nb: [u8] = d.name
         rev = ui.stamp_mix(rev, ui.Stamp.stamp((d.path.view_of(), nb)))
     }
     v.row_rev("crumbs", rev, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: pill }) { mut v =>
-        let list = a.crumbs()
+        let list = a.crumbs(p)
         let n = list.len()
-        let taken = 12.0 + 3.0 * 38.0 + 8.0 + 8.0 + 12.0 + (if a.size.w < 760.0 { 150.0 } else { 230.0 }) + 12.0
-        let room = a.size.w - taken - 10.0
+        let room = crumbs_room(w)
         // The last one has no bar after it.
         let (first, from) = crumbs_that_fit(list, room + ADVANCE + 5.0)
         let hot = v.style(ui.Style { radius: 2.0, hover_bg: .Some(look.raised), pressed_bg: .Some(look.line) })
@@ -337,23 +416,37 @@ priv fn crumbs_row(a: App, look: Look, mut v: ui.View<Msg>) {
                 v.stack_at("sep", i, fixed(w, 26.0, ui.StyleId.none())) { mut v => say_mid(mut v, gap, 0.0, 0.0, w, 25.0, look.dim, font(TEXT)) }
             }
             let last = i + 1u64 == n
-            let most = if last && !first { ((room - 3.0 * ADVANCE - 17.0) / ADVANCE).to_u64() } else { CRUMB_LETTERS }
+            let dots = if from > 0u64 { 3.0 * ADVANCE + 5.0 } else { 0.0 }
+            let most = if last && !first { (std.num.max(room - dots - 12.0, 0.0) / ADVANCE).to_u64() } else { CRUMB_LETTERS }
             let (text, wide) = fit_label(mut v, list[i].label, std.num.min(most, std.num.min(letters(list[i].label), CRUMB_LETTERS)), font(TEXT))
             let w = wide + 12.0
             v.stack_at("crumb", i, fixed(w, 26.0, hot)) { mut v =>
                 say(mut v, text, 6.0, 0.0, w, 25.0, if last { look.text } else { look.soft }, font(TEXT))
             }
-            v.on_click(.Crumb { ix: i })
+            v.on_click(a.from(right, .Crumb { ix: i }))
             other_buttons(list[i].path, false, mut v)
         }
     }
-    v.on_click(.WritePath)
+    v.on_click(a.from(right, .WritePath))
 }
 
 // The side: places, and the disks as vials
 
+/// A row of the side bar gets an outline: the one the keyboard is on, or the one that what is carried
+/// would go into, which is drawn wider.
+priv fn side_mark(mut v: ui.View<Msg>, w: f32, h: f32, color: ui.Color, wide: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 1.0, w - 5.0, h - 2.0), fill: ui.Color.clear(), border_w: wide, border_color: color, radius: 2.0 })
+}
+
 priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
+    let w = a.side()
+    let at = match a.mode { .Side { at } => at, _ => NONE }
+    let (tops, _tall) = a.side_geometry()
+    let skip = if at == NONE { 0u64 } else { a.side_skip(tops, at) }
     let rev = ui.Stamp.stamp((a.chrome_stamp(), a.pane.page.path.view_of(), a.home.view_of(), a.places.len()))
+    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.mode is .Side { .. }, at, skip, w)))
+    // Where what is carried would go, which the rows say with an outline.
+    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.carry_side(), a.carrying())))
     for p in a.places {
         rev = ui.stamp_mix(rev, ui.Stamp.stamp((match p.what {
             .Home => 0u8, .Desktop => 1u8, .Downloads => 2u8, .Documents => 3u8, .Pictures => 4u8,
@@ -366,51 +459,105 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
         rev = ui.stamp_mix(rev, ui.Stamp.stamp((d.path.view_of(), d.used, d.free, d.silent(a.now))))
         rev = ui.stamp_mix(rev, ui.Stamp.stamp(nb))
     }
-    v.col_rev("side", rev, ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        block(mut v, SIDE - 1.0, 0.0, 1.0, a.size.h, look.line)
-        v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-            let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
-            let here = a.pane.page.path.view_of()
-            // The deepest place this folder is in.
-            let inside = NONE
-            for i in 0u64..a.places.len() {
-                let p = a.places[i].path.view_of()
-                if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
-            }
-            let names = a.place_names()
-            let own: u64 = 0u64
-            while own < a.places.len() && !(a.places[own].what is .Favourite) { own += 1u64 }
-            for i in 0u64..=a.places.len() {
-                let trash = i == a.places.len()
-                // The favourites and the trash go apart.
-                if trash || i == own { v.spacer(if trash { "s" } else { "s2" }, .Fill, .Fixed { pt: 8.0 }) }
-                let label = fit(if trash { a.t.bin.clone() } else { names[i].clone() }, 18u64)
-                let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
-                v.stack_at("place", i, fixed(SIDE - 1.0, 32.0, hot)) { mut v =>
-                    let w = letters(label).to_f32() * ADVANCE
-                    if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, w + 18.0, 24.0), look.stamp, seed_of(label)) }
-                    say(mut v, label, 23.0, 0.0, w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on || i == inside { font_bold(TEXT) } else { font(TEXT) })
-                }
-                v.on_click(.Place { ix: i })
-                other_buttons(if trash { std.path.OsPath.new() } else { a.places[i].path.clone() }, true, mut v)
-            }
-            v.spacer("s3", .Fill, .Fixed { pt: 14.0 })
-            for i in 0u64..a.drives.len() {
-                let d = a.drives[i]
-                let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
-                v.stack_at("drive", i, fixed(SIDE - 1.0, 60.0, hot)) { mut v =>
-                    let text = fit(d.label(a.t), 18u64)
-                    let w = letters(text).to_f32() * ADVANCE
-                    if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, w + 18.0, 24.0), look.stamp, seed_of(text)) }
-                    say(mut v, text, 23.0, 0.0, w + 8.0, 29.0, if on { look.ink } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
-                    vial(look, 23.0, 29.0, SIDE - 47.0, d.fill(), mut v)
-                    say(mut v, d.state_text(a.now, a.t), 23.0, 39.0, SIDE - 47.0, 18.0, look.dim, font(SMALL - 1.0))
-                }
-                v.on_click(.Drive { ix: i })
-                other_buttons(d.path, true, mut v)
-            }
+    v.col_rev("side", rev, ui.Box { w: .Fixed { pt: w }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        block(mut v, w - 1.0, 0.0, 1.0, a.size.h, look.line)
+        let pad = ui.Insets { left: 0.0, top: SIDE_TOP, right: 0.0, bottom: SIDE_END }
+        // The wheel scrolls it, but the keyboard says itself which rows show. How far the wheel took it is
+        // not known here, so while something is carried it shows from the top, and what is under the
+        // pointer is what takes it.
+        if at == NONE && !a.carrying() { v.scroll("rows", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, 0u64, mut v) } }
+        else { v.col("walk", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, skip, mut v) } }
+    }
+}
+
+/// The rows of the side bar, `at` being the one the keyboard is on, without the first `skip`.
+priv fn side_list(a: App, w: f32, look: Look, at: u64, skip: u64, mut v: ui.View<Msg>) {
+    let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
+    let here = a.pane.page.path.view_of()
+    // The deepest place this folder is in.
+    let inside = NONE
+    for i in 0u64..a.places.len() {
+        let p = a.places[i].path.view_of()
+        if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
+    }
+    let names = a.place_names()
+    let own = a.side_own()
+    let drop = a.carry_side()
+    for i in skip..=a.places.len() {
+        let trash = i == a.places.len()
+        // The favourites and the trash go apart.
+        if (trash || i == own) && skip < i || i == 0u64 && own == 0u64 { v.spacer(if trash { "s" } else { "s2" }, .Fill, .Fixed { pt: SIDE_GAP }) }
+        let label = fit(if trash { a.t.bin.clone() } else { names[i].clone() }, 18u64)
+        let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
+        v.stack_at("place", i, fixed(w - 1.0, SIDE_PLACE_H, hot)) { mut v =>
+            if i == drop { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.blood, 2.0) }
+            let text_w = letters(label).to_f32() * ADVANCE
+            if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, text_w + 18.0, 24.0), look.stamp, seed_of(label)) }
+            say(mut v, label, 23.0, 0.0, text_w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on || i == inside { font_bold(TEXT) } else { font(TEXT) })
+            if at == i { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.bright, 1.0) }
+        }
+        v.on_click(.Place { ix: i })
+        other_buttons(if trash { std.path.OsPath.new() } else { a.places[i].path.clone() }, true, mut v)
+    }
+    if skip < a.side_drive_at(0u64) {
+        v.spacer("s3", .Fill, .Fixed { pt: SIDE_SEAM })
+        side_head(a, w, look, "devices", a.t.chrome.devices, false, mut v)
+    }
+    let seen: u64 = 0u64
+    for i in drive_order(a.drives) {
+        // The disks of this computer come first, and the network after.
+        if drive_is_network(a.drives[i]) { continue }
+        if a.side_drive_at(seen) >= skip { drive_row(a, w, look, i, seen, here, hot, at, mut v) }
+        seen += 1u64
+    }
+    // Always, so that a server can be reached from here.
+    if skip < a.side_drive_at(seen) {
+        v.spacer("s4", .Fill, .Fixed { pt: SIDE_GAP })
+        side_head(a, w, look, "network", a.t.chrome.network, true, mut v)
+    }
+    for i in drive_order(a.drives) {
+        if !drive_is_network(a.drives[i]) { continue }
+        if a.side_drive_at(seen) >= skip { drive_row(a, w, look, i, seen, here, hot, at, mut v) }
+        seen += 1u64
+    }
+}
+
+/// The place a disk has in the walk of the side bar.
+fn App.side_drive_at(a: App, seen: u64) -> u64 { a.places.len() + 1u64 + seen }
+
+/// A heading of the side bar, and with `plus` the way to another server.
+priv fn side_head(a: App, w: f32, look: Look, key: str, label: str, plus: bool, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { h: .Fixed { pt: SIDE_HEAD_H }, align: .Center, pad: ui.Insets { left: 23.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        let text = label
+        let room = std.num.max(letters(text).to_f32() * ADVANCE_SMALL + 2.0, 10.0)
+        v.stack("words", fixed(room, 22.0, ui.StyleId.none())) { mut v => say(mut v, text, 0.0, 0.0, room, 21.0, look.dim, font(SMALL)) }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        if plus {
+            let style = v.style(ui.Style { radius: 3.0, hover_bg: .Some(look.hover) })
+            v.stack("plus", fixed(22.0, 22.0, style)) { mut v => say_mid(mut v, "+", 0.0, 0.0, 22.0, 21.0, look.soft, font(16.0)) }
+            v.describe_click_label(a.t.remote.connect)
+            v.on_click(.Connect)
         }
     }
+}
+
+/// A disk of the side bar, with how full it is. `ix` is its place among all of them, and `seen` its
+/// place in the walk.
+priv fn drive_row(a: App, w: f32, look: Look, ix: u64, seen: u64, here: [u8], hot: ui.StyleId, at: u64, mut v: ui.View<Msg>) {
+    let d = a.drives[ix]
+    let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
+    v.stack_at("drive", ix, fixed(w - 1.0, SIDE_DRIVE_H, hot)) { mut v =>
+        if a.side_drive_at(seen) == a.carry_side() { side_mark(mut v, w - 1.0, SIDE_DRIVE_H, look.blood, 2.0) }
+        let text = fit(d.label(a.t), 18u64)
+        let text_w = letters(text).to_f32() * ADVANCE
+        if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, text_w + 18.0, 24.0), look.stamp, seed_of(text)) }
+        say(mut v, text, 23.0, 0.0, text_w + 8.0, 29.0, if on { look.ink } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+        vial(look, 23.0, 29.0, w - 47.0, d.fill(), mut v)
+        say(mut v, d.state_text(a.now, a.t), 23.0, 39.0, w - 47.0, 18.0, look.dim, font(SMALL - 1.0))
+        if at == a.side_drive_at(seen) { side_mark(mut v, w - 1.0, SIDE_DRIVE_H, look.bright, 1.0) }
+    }
+    v.on_click(.Drive { ix })
+    other_buttons(d.path, true, mut v)
 }
 
 /// What the side bar says under a disk.
@@ -444,14 +591,14 @@ priv fn columns(w: f32) -> Columns {
     Columns { name: 48.0, name_w: std.num.max(end - 48.0, 40.0), size, size_w, time, time_w }
 }
 
-/// Where the columns of the list go, in either view.
-priv fn App.cols_w(a: App) -> f32 { if a.settings.grid { a.list_w() } else { a.list_w() - EDGE } }
+/// How wide the columns of the pane on one side are, in either view.
+priv fn App.cols_w(a: App, right: bool) -> f32 { if a.settings.grid { a.pane_w(right) } else { a.pane_w(right) - EDGE } }
 
 priv fn heads(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
-    let c = columns(a.cols_w())
+    let c = columns(a.cols_w(right))
     let hot = v.style(ui.Style { hover_color: .Some(look.text) })
     v.row("heads", ui.Box { h: .Fixed { pt: HEAD } }) { mut v =>
-        block(mut v, 0.0, HEAD - 1.0, a.size.w, 1.0, look.line)
+        block(mut v, 0.0, HEAD - 1.0, a.pane_w(right), 1.0, look.line)
         head(a, right, look, "name", a.t.name, .Name, c.name, c.name_w + 10.0, false, hot, mut v)
         if c.size_w > 0.0 { head(a, right, look, "size", a.t.size, .Size, 0.0, c.size_w + 10.0, true, hot, mut v) }
         if c.time_w > 0.0 { head(a, right, look, "time", if p.in_bin() { a.t.thrown } else { a.t.time }, .Time, 0.0, c.time_w + 22.0, true, hot, mut v) }
@@ -473,13 +620,17 @@ priv fn head(a: App, right: bool, look: Look, key: str, label: str, by: Column, 
 // The list
 
 priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
-    let w = a.list_w()
+    let w = a.pane_w(right)
     let h = a.list_h()
     let mine = right == a.right
     let writing = if mine && a.mode is .Rename { entry } { entry } else { NONE }
     v.stack("list", ui.Box { h: .Fill }) { mut v =>
-        if p.rows.len() == 0u64 { nothing(a, p, look, w, h, mut v) } else if a.settings.grid { tiles(a, p, writing, look, mut v) } else { rows(a, p, writing, look, w, mut v) }
-        if thumb_of(p.scroll, a.furthest_in(p), h) is .Some(t) {
+        // What is carried would go into this pane as a whole: the folder it shows.
+        if a.carry_pane(right) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 0.0, w - 2.0, h), fill: ui.Color.clear(), border_w: 2.0, border_color: look.blood, radius: 3.0 })
+        }
+        if p.rows.len() == 0u64 { nothing(a, p, look, w, h, mut v) } else if a.settings.grid { tiles(a, p, right, writing, look, mut v) } else { rows(a, p, right, writing, look, w, mut v) }
+        if thumb_of(p.scroll, a.furthest_in(p, right), h) is .Some(t) {
             let held = mine && a.drag is .Thumb { .. }
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 9.0, t.y + 2.0, 5.0, t.h - 4.0), fill: if held { look.blood } else { look.edge }, radius: 2.5 })
         }
@@ -496,10 +647,10 @@ priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
     }
     v.on_input { move e => match e.kind {
         .Down { button, clicks } => .Send(a.from(right, .Press { x: e.x, y: e.y, button, clicks, mods: e.mods }))
-        .Up { .. } => .Send(a.from(right, .Release { done: true }))
+        .Up { .. } => .Send(a.from(right, .Release { done: true, mods: e.mods }))
         .Cancel => .Send(a.from(right, .Release { done: false }))
-        .Move => if mine && !(a.drag is .None) { .Send(a.from(right, .DragTo { x: e.x, y: e.y })) } else {
-            let row = if p.trip is .None { a.row_in(p, e.x, e.y) } else { NONE }
+        .Move => if mine && (!(a.drag is .None) || a.holds()) { .Send(a.from(right, .DragTo { x: e.x, y: e.y, mods: e.mods })) } else {
+            let row = if p.trip is .None { a.row_in(p, right, e.x, e.y) } else { NONE }
             if row == p.over { .Take } else { .Send(a.from(right, .Hover { row })) }
         }
         .Leave => if p.over == NONE { .Take } else { .Send(a.from(right, .Hover { row: NONE })) }
@@ -507,17 +658,19 @@ priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
             .Send(.ZoomGrid { dy, precise })
         } else { .Send(a.from(right, .Wheel { dy, precise })) }
         .Key { key, .. } => if key is .Tab && a.two() && !e.mods.cmd { .Send(.Cross) } else if uses_key(key, e.mods) { .Send(.Key { key, mods: e.mods }) } else { .Pass }
-        .Text { text } => .Send(.Type { text })
+        // On Linux a digit with alt comes as text, and not as the key it is for the window.
+        .Text { text } => if e.mods.opt && text == "1" { .Send(.ShowAs { grid: false }) } else if e.mods.opt && text == "2" { .Send(.ShowAs { grid: true }) } else { .Send(.Type { text }) }
         _ => .Pass
     } }
 }
 
-priv fn rows(a: App, p: Pane, writing: u64, look: Look, w: f32, mut v: ui.View<Msg>) {
+priv fn rows(a: App, p: Pane, right: bool, writing: u64, look: Look, w: f32, mut v: ui.View<Msg>) {
     let c = columns(w - EDGE)
-    let (first, last) = a.sight_of(p)
+    let (first, last) = a.sight_of(p, right)
     let room = (c.name_w / ADVANCE).to_u64()
     let words = Words.of(p.query.value)
     let found = p.finds()
+    let drop = a.carry_row(right)
     // The date of every row is told against this one moment, not against one looked for again each.
     let today = moment_at(a.wall, a.zone)
     for r in first..last {
@@ -525,10 +678,12 @@ priv fn rows(a: App, p: Pane, writing: u64, look: Look, w: f32, mut v: ui.View<M
         let m = p.page.list.meta[e]
         let whole = p.page.list.name(e)
         let raw = if found { last_part(whole) } else { whole }
-        let y = a.plan().at(r, p.scroll).y
+        let y = a.plan_in(right).at(r, p.scroll).y
         let on = p.picked[e]
         let faint = p.faded[e] || (m.flags & IS_HIDDEN) != 0u8
         if on { block(mut v, 0.0, y, w - EDGE, ROW, look.wash) } else if r == p.over { block(mut v, 0.0, y, w - EDGE, ROW, look.hover) }
+        // What is carried would go into this folder.
+        if r == drop { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, y, w - EDGE - 2.0, ROW - 1.0), fill: ui.Color.clear(), border_w: 2.0, border_color: look.blood, radius: 2.0 }) }
 
         say(mut v, file_icon(raw, m.flags), 14.0, y + 4.0, 22.0, 22.0, look.tint(m.flags, on, faint), font_icon(22.0))
 
@@ -666,6 +821,8 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
     }
     let summary = ui.Stamp.stamp((a.pane.rows.len(), a.pane.whole, a.pane.count, a.pane.weight))
     let rev = ui.Stamp.stamp((a.chrome_stamp(), summary, a.settings.grid, (a.pane.query.value.len > 0u64, a.in_bin())))
+    // What the buttons of the foot say of the window.
+    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.two(), a.panel_on(), a.mode is .Help, a.mode is .Settings { .. })))
     v.row_rev("foot", rev, box) { mut v => foot_contents(a, look, mut v) }
 }
 
@@ -698,18 +855,80 @@ priv fn foot_contents(a: App, look: Look, mut v: ui.View<Msg>) {
     if job is .Some(e) { small_button(look, "stop", a.t.stop, .StopJob { id: e.id }, mut v) }
     if undo || job is .Some(_) || a.connecting is .Some(_) { () } else if a.pane.hunt.on { small_button(look, "dig", a.t.this_folder, .Dig { on: false }, mut v) }
     else if a.pane.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", a.t.subfolders, .Dig { on: true }, mut v) }
-    quiet_button(look, "view", if a.settings.grid { a.t.as_list } else { a.t.as_grid }, .ShowAs { grid: !a.settings.grid }, mut v)
-    v.spacer("s1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-    quiet_button(look, "help", a.t.keys_title, .Help, mut v)
-    v.spacer("s2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-    quiet_button(look, "settings", a.t.settings, .Settings, mut v)
+    group_line(look, "g1", mut v)
+    tool_button(look, "list", .List, !a.settings.grid, a.t.as_list, .ShowAs { grid: false }, mut v)
+    tool_button(look, "grid", .Grid, a.settings.grid, a.t.as_grid, .ShowAs { grid: true }, mut v)
+    group_line(look, "g2", mut v)
+    tool_button(look, "panes", .Panes, a.two(), a.t.chrome.panes, .Split, mut v)
+    tool_button(look, "panel", .Panel, a.panel_on(), a.t.chrome.panel, .Panel, mut v)
+    group_line(look, "g3", mut v)
+    tool_button(look, "help", .Keys, a.mode is .Help, a.t.keys_title, .Help, mut v)
+    tool_button(look, "settings", .Settings, a.mode is .Settings { .. }, a.t.settings, .Settings, mut v)
 }
 
-/// A word of the foot that can be pressed.
-priv fn quiet_button(look: Look, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
-    let w = letters(label).to_f32() * ADVANCE_SMALL
-    v.stack(key, fixed(w, FOOT, v.style(ui.Style { hover_color: .Some(look.text) }))) { mut v => say(mut v, label, 0.0, 0.0, w + 4.0, FOOT - 1.0, look.dim, font(SMALL)) }
+/// A thin line between the groups of the foot.
+priv fn group_line(look: Look, key: str, mut v: ui.View<Msg>) {
+    v.stack(key, fixed(1.0, FOOT, ui.StyleId.none())) { mut v => block(mut v, 0.0, 8.0, 1.0, FOOT - 16.0, look.line) }
+}
+
+/// What a button of the foot shows.
+@derive(Copy, Eq)
+priv enum Tool { List, Grid, Panes, Panel, Keys, Settings }
+
+priv const TOOL_W: f32 = 28.0
+priv const ICON_W: f32 = 14.0
+priv const ICON_H: f32 = 12.0
+
+/// A button of the foot, as wide as a picture, and the picture of what it does.
+priv fn tool_button(look: Look, key: str, icon: Tool, on: bool, label: str, move msg: Msg, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { radius: 3.0, hover_bg: .Some(look.raised), pressed_bg: .Some(look.line) })
+    v.stack(key, fixed(TOOL_W, FOOT, style)) { mut v => tool_icon(icon, if on { look.bright } else { look.dim }, mut v) }
+    v.describe_click_label(label)
     v.on_click(move msg)
+}
+
+/// The picture of a button, drawn with whole rectangles and no letters.
+priv fn tool_icon(icon: Tool, ink: ui.Color, mut v: ui.View<Msg>) {
+    let x = ((TOOL_W - ICON_W) / 2.0).round()
+    let y = ((FOOT - ICON_H) / 2.0).round()
+    let place: fn(f32, f32, f32, f32, ui.Color, mut ui.View<Msg>) -> () = { x, y, w, h, fill, mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill })
+    }
+    let frame: fn(f32, f32, f32, f32, ui.Color, mut ui.View<Msg>) -> () = { x, y, w, h, ink, mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), border_w: 1.0, border_color: ink, radius: 1.0 })
+    }
+    match icon {
+        // Three lines, each with a dot before it.
+        .List => for i in 0u64..3u64 {
+            let top = y + i.to_f32() * 5.0
+            place(x, top, 2.0, 2.0, ink, mut v)
+            place(x + 5.0, top, 9.0, 1.0, ink, mut v)
+        }
+        // Four squares.
+        .Grid => for (dx, dy) in [(0.0f32, 0.0f32), (9.0, 0.0), (0.0, 7.0), (9.0, 7.0)] { place(x + dx, y + dy, 5.0, 5.0, ink, mut v) }
+        // A frame split in the middle.
+        .Panes => {
+            frame(x, y, ICON_W, ICON_H, ink, mut v)
+            place(x + 6.5, y + 1.0, 1.0, ICON_H - 2.0, ink, mut v)
+        }
+        // A frame whose right third is filled.
+        .Panel => {
+            frame(x, y, ICON_W, ICON_H, ink, mut v)
+            place(x + 9.0, y + 1.0, 4.0, ICON_H - 2.0, ink, mut v)
+        }
+        // A keyboard: a frame with its keys and a bar.
+        .Keys => {
+            frame(x, y, ICON_W, ICON_H, ink, mut v)
+            for i in 0u64..3u64 { place(x + 2.5 + i.to_f32() * 4.0, y + 3.0, 2.0, 2.0, ink, mut v) }
+            place(x + 3.0, y + 7.5, 8.0, 2.0, ink, mut v)
+        }
+        // Three lines, with a knob in another place on each.
+        .Settings => for i in 0u64..3u64 {
+            let top = y + i.to_f32() * 5.0
+            place(x, top + 0.5, ICON_W, 1.0, ink, mut v)
+            place(x + [3.0f32, 8.0, 5.0][i], top, 3.0, 3.0, ink, mut v)
+        }
+    }
 }
 
 priv fn small_button(look: Look, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
@@ -887,8 +1106,8 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Key { key, mods } => a.key(key, mods)
         .Type { text } => a.type_in(text)
         .Press { x, y, button, clicks, mods } => a.press(x, y, button, clicks, mods)
-        .DragTo { x, y } => a.drag_to(x, y)
-        .Release { done } => a.release(done)
+        .DragTo { x, y, mods } => a.drag_to(x, y, mods)
+        .Release { done, mods } => a.release(done, mods)
         .Hover { row } => a.hover(row)
         .Wheel { dy, precise } => a.wheel(dy, precise)
         .ZoomGrid { dy, precise } => a.zoom_grid(dy, precise)
@@ -898,7 +1117,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Place { ix } => a.go(if ix < a.places.len() { a.places[ix].path.clone() } else { std.path.OsPath.new() })
         .Drive { ix } => { if ix < a.drives.len() { a.go(a.drives[ix].path.clone()) } }
         .Crumb { ix } => {
-            let list = a.crumbs()
+            let list = a.crumbs(a.pane)
             if ix + 1u64 == list.len() { a.start_path() } else if ix < list.len() { a.go_to_crumb(list, ix) }
         }
         .WritePath => a.start_path()
@@ -992,6 +1211,18 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Behind { path } => a.open_behind(path)
         .SideMenu { path, x, y } => a.side_menu(path, x, y)
         .Split => a.split()
+        .Panel => a.toggle_panel()
+        .PanelWheel { dy, precise } => a.panel_wheel(dy, precise)
+        .Grip { line, clicks, x } => { let _ = x; a.grab_line(line, clicks) }
+        .GripTo { x } => a.grip_to(x)
+        .GripOver { on } => a.grip_over(on)
+        .GripRelease { done } => a.grip_release(done)
+        .SideFocus => a.side_focus()
+        .Commands => a.open_commands()
+        .CommandWrite { change } => a.commands_write(change)
+        .ChooseCommand { ix } => a.choose_command(ix)
+        .Run { act } => a.act(act)
+        .Connect => a.act(.Connect)
         .Cross => { let _ = a.cross() }
         .At { right, msg } => a.take_at(right, move msg)
     }

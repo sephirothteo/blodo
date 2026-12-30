@@ -25,13 +25,13 @@ def wait(test, end=4.0):
         time.sleep(0.05)
     return False
 X0, Y0, SIDE, WIDE, FAR, TOP = 50, 64, 212, 483, 697, 56
-# The rows start under the bar, the tabs and the names of the columns.
+# The rows start under the tabs, the bar and the names of the columns.
 row = lambda n: TOP + 34 + 32 + 30 * n + 15
 def view(name="paneles"): return shot(f"{OUT}/{name}.png")
 half = lambda im, x: im.crop((X0 + x, Y0 + TOP + 66, X0 + x + WIDE, Y0 + 729)).tobytes()
 def focus():
     """Which side has the red line on its tab, with how many panes."""
-    im = view(); red = [im.getpixel((X0 + x + 60, Y0 + TOP))[0] > 150 for x in (SIDE, FAR)]
+    im = view(); red = [im.getpixel((X0 + x + 60, Y0))[0] > 150 for x in (SIDE, FAR)]
     two = im.getpixel((X0 + FAR - 1, Y0 + 700)) != im.getpixel((X0 + FAR - 40, Y0 + 700))
     return (2 if two else 1), (red.index(True) if red.count(True) == 1 else None)
 files = lambda d: sorted(os.listdir(f"{W}/{d}"))
@@ -75,7 +75,16 @@ try:
     a = start(); go("~/a uno"); key(P, CTRL); go("~/b dos"); p.move(X0 + 600, Y0 - 14); time.sleep(0.3); left = view(); p.click(X0 + 1166, Y0 - 14); time.sleep(0.6)
     kept = open(f"{W}/.config/explorer/settings.conf").read(); check("se escriben los dos", "beside = file://" in kept and "a%20uno" in kept and "b%20dos" in kept, kept); print("    ", kept.replace("\n", " · "))
     a = start(); p.move(X0 + 600, Y0 - 14); time.sleep(0.4); check("y vuelven los dos, con el foco en el primero", focus() == (2, 0) and shown()[-1] == W + "/a uno", (focus(), shown()))
-    key(TAB); check("el segundo con lo suyo", half(view("paneles-3"), FAR) == half(left, FAR) and shown()[-1] == W + "/b dos", shown()[-1:]); a.terminate(); a.wait(3)
+    key(TAB); check("el segundo con lo suyo", half(view("paneles-3"), FAR) == half(left, FAR) and shown()[-1] == W + "/b dos", shown()[-1:])
+    # The line between them is dragged, and a double click puts it back.
+    conf = lambda: open(f"{W}/.config/explorer/settings.conf").read()
+    p.move(X0 + FAR - 1, Y0 + 400); time.sleep(0.1); p.button(0x110, True)
+    for i in range(1, 11): p.move(X0 + FAR - 1 - i * 15, Y0 + 400); time.sleep(0.02)
+    p.button(0x110, False); check("la línea se arrastra y queda en el archivo", wait(lambda: re.search(r"^split = 3[34]\d$", conf(), re.M)), conf()); view("paneles-4")
+    time.sleep(0.6); p.click(X0 + FAR - 151, Y0 + 400, times=2); check("y con dos clics vuelve", wait(lambda: "split = 500\n" in conf()), conf())
+    # The commands, and what is typed picks one.
+    key(P, CTRL, SHIFT); p.write("sort by size"); time.sleep(0.2); view("paneles-5"); key(ENTER); a.terminate(); a.wait(3)
+    check("un comando hace lo suyo", "sort = size" in conf(), conf())
     a = start(W + "/a uno"); check("con una carpeta dada, solo esa", focus()[0] == 1 and shown()[-1] == W + "/a uno", (focus(), shown())); a.terminate(); a.wait(3)
 finally:
     k.terminate(); k.wait(5); shutil.rmtree(W)

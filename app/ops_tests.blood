@@ -324,6 +324,28 @@ priv fn far_from(root: str, name: str) -> Option<str> needs { Sys, std.sys.Fs, s
     .None
 }
 
+test "a link a network folder cannot keep is left out, and a full disk stops the copy" {
+    let h = Haul {}
+    h.pass_over(b"enlace", std.os.ENOTSUP)?
+    assert h.missed == 1u64 && h.miss_code == std.os.ENOTSUP
+    assert try { h.pass_over(b"nota", std.os.ENOSPC)? } is .Err(_)
+    assert h.missed == 1u64
+}
+
+test "a link the destination would not keep is left out when something else goes with it" {
+    let h = Haul { several: true }
+    assert h.left_out_link(b"enlace", std.os.ENOTSUP)
+    assert h.lost == 1u64 && h.lost_code == std.os.ENOTSUP
+    assert std.text.starts_with(h.lost_text(SPANISH), ", menos 1 archivo (enlace: ")
+    // Another reason is still the whole batch's, and so is one that was alone.
+    assert !h.left_out_link(b"enlace", std.os.ENOSPC)
+    let one = Haul {}
+    assert !one.left_out_link(b"enlace", std.os.ENOTSUP) && one.lost == 0u64
+    // What other threads left out is added to it, the first name kept.
+    h.add_lost(Haul { lost: 2u64, lost_name: bytes_of(b"otro"), lost_code: std.os.ENOTSUP })
+    assert h.lost == 3u64 && h.lost_name.view_of() == b"enlace"
+}
+
 test "what came or changed while it was copied is not removed" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?

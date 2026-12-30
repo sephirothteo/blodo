@@ -11,8 +11,8 @@ impl ui.App<Msg> for App {
         match a.focus {
             .Keep => ()
             .List => cmds.focus(list_id(a.right))
-            .Query => cmds.focus(query_id())
-            .Field => cmds.focus(if a.mode is .Path { path_id() } else if a.mode is .Auth { auth } { auth_field_id(auth.at) } else if a.mode is .Pack { .. } { crate_field_id() } else if a.mode is .Batch { batch } { batch_field_id(batch.at_second) } else { name_id(a.right) })
+            .Query => cmds.focus(query_id(a))
+            .Field => cmds.focus(if a.mode is .Path { path_id(a) } else if a.mode is .Auth { auth } { auth_field_id(auth.at) } else if a.mode is .Pack { .. } { crate_field_id() } else if a.mode is .Batch { batch } { batch_field_id(batch.at_second) } else if a.mode is .Commands { .. } { commands_field_id() } else { name_id(a.right) })
             .Over => cmds.focus(over_id(a))
         }
         a.focus = .Keep
@@ -57,6 +57,8 @@ struct Stage {
     viewed: u64 = 0u64
     /// The work of each frame, from what caused it to handing it over, also for the trace.
     drawn: Vec<u64> = []
+    /// The addresses of the drag over the window, read once for each offer.
+    drag: std.bytes.Bytes = std.bytes.Bytes.new()
     /// Where the news of the watched folders is read, kept from one turn to the next.
     notify_buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(16_384u64)
 }
@@ -94,11 +96,14 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     if l.disks_changed() { a.weigh() }
 
     let dirty = a.resize(w.vp())
+    let _ = sh.set_cursor(a.pointer())
+    // A drop comes before anything moves: it goes where the lists were drawn, as last seen.
+    if drag_watch(sh, mut a, mut st) { dirty = true }
     if a.tick(dt) { dirty = true }
     if a.errands.len() > 0u64 {
         for i in 0u64..l.hands.len() { if a.follow(l.hands[i]) { dirty = true } }
     }
-    if a.mode is .Preview || a.settings.grid { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
+    if a.mode is .Preview || a.settings.grid || a.panel_on() { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
     if a.look_closer() { dirty = true }
     let off = carry_out(l, sh, mut a)
     // The card has just gone to another one.
@@ -155,6 +160,8 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     hang_prints(mut sh, mut a)
     if hang(l, mut sh, mut a) { dirty = true }
     if !(a.focus is .Keep) { let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, START.to_i32(), 0) }
+    // A folder that has just come may have moved what is under a drag, and what is drawn is where it goes.
+    a.carry_follow()
     if dirty { w.invalidate() }
 
     if a.light() != st.light {
@@ -302,6 +309,13 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
                     let n = Desktop.files_read(sh.host_handle(), mut buf.slice_mut(0u64, CLIP_MAX))
                     a.pasted(if n > 0u64 { shown_name(buf.view_range(0u64, n)) } else { sh.clipboard_read() ?? "" })
                 }
+                .Lend { paths } => {
+                    // Only the addresses go out. Blodo never moves nor deletes what another
+                    // program takes: that program does it from them.
+                    let parcel = Parcel.of(paths, false)
+                    let went = Desktop.drag_start(sh.host_handle(), parcel.list.view_of(), parcel.plain.view_of())
+                    if went == 0u32 { a.keep_lent() } else if went == 2u32 { a.lend_late() }
+                }
                 .Stop { id } => l.stop_job(id)
                 .First { turn, at } => l.first(turn, at)
                 .Seek { seek } => {
@@ -333,6 +347,47 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
         }
     }
     off
+}
+
+/// What a drag over the window is doing, and what this window's own drag out became. True if what
+/// it shows changed.
+priv fn drag_watch(sh: ui.Window, mut a: App, mut st: Stage) -> bool needs { ui.WindowHost, Desktop } {
+    // One byte first: the addresses of a drag are only made room for when one is over the window.
+    if st.drag.len() == 0u64 { st.drag = std.bytes.Bytes.zeroed(1u64) }
+    let look = DragLook {}
+    let probe: [u8] = st.drag.slice_mut(0u64, 1u64)
+    let _ = Desktop.drag_state(sh.host_handle(), mut look, mut probe)
+    if look.fresh == 2u32 {
+        st.drag = std.bytes.Bytes.zeroed(CLIP_MAX)
+        let into: [u8] = st.drag.slice_mut(0u64, CLIP_MAX)
+        let _ = Desktop.drag_state(sh.host_handle(), mut look, mut into)
+    }
+    let changed = false
+    if look.phase == 2u32 {
+        // It was let go here, even if this is the first thing known about it.
+        let text = if look.len > 0u64 { shown_name(st.drag.view_range(0u64, look.len)) } else { "" }
+        let took = a.drag_end(look.x, look.y, look.own != 0u32, look.action, text, look.fresh != 0u32)
+        let _ = Desktop.drag_done(sh.host_handle(), if took { 1u32 } else { 0u32 })
+        changed = true
+    } else if look.phase == 1u32 {
+        let text = if look.len > 0u64 { shown_name(st.drag.view_range(0u64, look.len)) } else { "" }
+        let known = a.drag_in is .Some(_)
+        let (x, y, to, copies) = (a.carry.at_x, a.carry.at_y, a.carry.to, a.carry.copy)
+        let say = a.drag_over(look.x, look.y, look.own != 0u32, look.action, text, look.fresh != 0u32)
+        let (ok, copy) = match say {
+            .Take { copy } => (true, copy)
+            .Refuse => (false, false)
+        }
+        let _ = Desktop.drag_answer(sh.host_handle(), if ok { 1u32 } else { 0u32 }, if copy { 1u32 } else { 0u32 })
+        // A drag that stays still draws nothing.
+        changed = !known || text.len > 0u64 || x != a.carry.at_x || y != a.carry.at_y || to != a.carry.to || copies != a.carry.copy
+    } else if a.drag_in is .Some(_) {
+        a.drag_left()
+        changed = true
+    }
+    a.lends_early = Desktop.drag_early(sh.host_handle()) != 0u32
+    let finished = a.drag_out(Desktop.drag_out(sh.host_handle()))
+    changed || finished
 }
 
 /// What a folder is called, apart from where it is.

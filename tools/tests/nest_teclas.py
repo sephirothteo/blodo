@@ -20,13 +20,13 @@ try:
             assert opened != before
             p.key(59)
             assert snap("cerrada") == before
-            p.click(1125, 808)
+            p.click(1164, 809)
             assert snap("boton") == opened
             p.key(ESC)
             assert snap("esc") == before
             p.key(59)
             time.sleep(0.15)
-            p.click(1000, 136)
+            p.click(1020, 110)
             assert snap("cruz") == before
             p.key(59)
             time.sleep(0.15)

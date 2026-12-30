@@ -37,7 +37,7 @@ try:
     p.click(*card(146 + 60 + 8 + 30, TOP + 15)); p.key(ESC)
     until("blanca al momento, con su título", lambda: colours("2") == LIGHT, lambda: colours("2"))
     until("queda en el archivo", lambda: text() == "theme = light\n", text)
-    # The word in the foot opens it too. Down and right: Spanish.
+    # The last picture of the foot opens it too. Down and right: Spanish.
     p.click(X0 + w - 40, Y0 + h - 15); time.sleep(0.15); p.key(DOWN); p.key(RIGHT); time.sleep(0.15); shot(f"{OUT}/ajustes-3.png")
     # Closed with the last change still warm.
     p.key(LEFT); p.key(RIGHT); p.click(1216, 50)
@@ -63,7 +63,7 @@ try:
     time.sleep(0.15); shot(f"{OUT}/ajustes-10.png"); p.key(ESC)
     until("los tres quedan en el archivo", lambda: "start = last\nclick = single\nhidden = yes\n" in text(), text)
     # Above the folder are .cache, which the program makes, and .config. In it, the biggest first.
-    p.click(700, Y0 + 88 + 30 * 2 + 15); time.sleep(0.3); p.click(X0 + 1010, Y0 + 72); p.move(400, 780); time.sleep(0.2)
+    p.click(700, Y0 + 88 + 30 * 2 + 15); time.sleep(0.3); p.click(X0 + 974, Y0 + 72); p.move(400, 780); time.sleep(0.2)
     left = rows("11"); p.click(1216, 50); a.wait(3); check("se cierra bien", a.returncode == 0, a.returncode)
     check("un clic abre la carpeta", f"folder = file://{W}/carpeta\n" in text(), text())
     check("el orden queda en el archivo", "sort = size down\n" in text(), text())

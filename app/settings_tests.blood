@@ -375,7 +375,7 @@ priv fn mid(row: u64) -> f32 { row.to_f32() * ROW + ROW / 2.0 }
 /// Presses a row and lets it go, for the time number `clicks` in a row.
 priv fn click_on(mut a: App, row: u64, clicks: u32) {
     a.press(200.0, mid(row), .Left, clicks, ui.Mods {})
-    a.release(true)
+    a.release(true, ui.Mods {})
 }
 
 test "one click opens when it is let go, and a drag or a second one does not" {
@@ -387,21 +387,21 @@ test "one click opens when it is let go, and a drag or a second one does not" {
     a.wants.clear()
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
     assert wishes(mut a) == ""
-    a.release(true)
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == "abre /casa/a.txt"
     // The second one of a double click.
     click_on(mut a, 1u64, 2u32)
     assert wishes(mut a) == ""
     // A drag selects, also when it comes back to where it started.
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
-    a.drag_to(100.0, mid(2u64))
-    a.drag_to(100.0, mid(1u64))
-    a.release(true)
+    a.drag_to(100.0, mid(2u64), ui.Mods {})
+    a.drag_to(100.0, mid(1u64), ui.Mods {})
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] b.txt"
     // The pointer went to another window.
     a.press(200.0, mid(2u64), .Left, 1u32, ui.Mods {})
-    a.release(false)
-    a.release(true)
+    a.release(false, ui.Mods {})
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == ""
     // This press is to be done with the name.
     a.pick_only(1u64)
@@ -411,7 +411,7 @@ test "one click opens when it is let go, and a drag or a second one does not" {
     assert a.mode is .Browse && wishes(mut a) == "" && screen(a) == "carpeta a.txt [b.txt]"
     // To select one by one there is still ctrl.
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods { cmd: true })
-    a.release(true)
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] [b.txt]"
     // The folder is being read since the press.
     click_on(mut a, 0u64, 1u32)
@@ -425,7 +425,7 @@ test "one click takes nothing out of the trash" {
     let _ = a.hear(.Folder { turn: a.pane.turn, page: Page { path: std.path.OsPath.new(), roots: [path("/casa/Trash/files")], list: page_of("/x", ["viejo"]).list, whole: true }, watch: -1 })
     a.wants.clear()
     a.press(200.0, 5.0, .Left, 1u32, ui.Mods {})
-    a.release(true)
+    a.release(true, ui.Mods {})
     assert screen(a) == "[viejo]" && wishes(mut a) == ""
     a.press(200.0, 5.0, .Left, 2u32, ui.Mods {})
     assert wishes(mut a) == "recupera /casa/Trash/files/viejo"
@@ -484,4 +484,40 @@ test "the arrows beside the language go round all of them" {
         for x in [name, after - 9.0, after, after + ARROW - 1.0] { assert sheet_spot(rows, on, x, mid) == .Chip { row, to: next } }
         for x in [CHIPS_X - 1.0, name - 1.0, after - 1.0, after + ARROW] { assert sheet_spot(rows, on, x, mid) == .Blank }
     }
+}
+
+test "the panel on the right is remembered, and a word that says nothing changes nothing" {
+    assert !Settings {}.panel
+    assert settings_in(raw("panel = yes")).panel
+    assert !settings_in(raw("panel = no")).panel
+    for text in ["", "panel", "panel =", "panel = maybe", "panel = 1"] { assert !settings_in(raw(text)).panel }
+    // It starts as the file says, and each toggle goes to the file.
+    let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.adopt(settings_in(raw("panel = yes\n")), .Spanish)
+    assert a.panel && a.panel_on()
+    a.toggle_panel()
+    assert !a.panel && wishes(mut a) == "ajusta panel = no"
+}
+
+test "the widths of the panels are kept in the file, as far as they may go" {
+    assert Settings {}.side_width == SIDE
+    assert Settings {}.split == 0.5
+    assert Settings {}.panel_width == PANEL_DEFAULT
+    // Read back, the share being kept per mille.
+    let s = settings_in(raw("side_width = 300\nsplit = 250\npanel_width = 420\n"))
+    assert s.side_width == 300.0 && s.split == 0.25 && s.panel_width == 420.0
+    // Made as wide as they may be, and no further.
+    let wide = settings_in(raw("side_width = 999\nsplit = 50\npanel_width = 5\n"))
+    assert wide.side_width == SIDE_MOST && wide.panel_width == PANEL_LEAST && wide.split == 0.05
+    // What is not a number says nothing at all.
+    for text in ["side_width = ancho", "side_width =", "side_width = -30", "side_width = 30.5", "split = 2000", "panel_width = mucho"] {
+        let s = settings_in(raw(text))
+        assert s.side_width == SIDE && s.split == 0.5 && s.panel_width == PANEL_DEFAULT
+    }
+    // A share of nothing is as narrow as a pane may be.
+    assert settings_in(raw("split = 0\n")).split == 0.05
+    // The window starts with what the file says.
+    let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.adopt(settings_in(raw("side_width = 260\nsplit = 400\npanel_width = 380\n")), .Spanish)
+    assert a.side_size == 260.0 && a.split == 0.4 && a.panel_size == 380.0
 }

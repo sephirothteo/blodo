@@ -112,12 +112,18 @@ Where the speed comes from:
 
 ## Features
 
-- **Tabs and two panes**, each with its own history, filter, and search.
+- **Tabs and two panes**, each with its own history, bar, filter, and search.
 - **Search as you type** in the folder, and in its subfolders with **Ctrl+F**.
 - **Quick Look** with **Space**: photographs, drawings, PDFs, videos that play without sound,
   song covers, code, text, and what is inside a folder or an archive.
 - **Grid view** with thumbnails. Hold **Ctrl** and scroll to resize them. Blodo remembers the size when you reopen it.
 - **Connect to SMB, SFTP, NFS, WebDAV, and FTP servers** from the path bar.
+- **A panel on the right**, with what the cursor is on: what Quick Look shows of it, and under
+  it its size, its date, its pages or how long it lasts, and the folder it is in.
+- **Every panel made wider or narrower**, by its line: the side bar, the pane on the left, and
+  the panel on the right.
+- **Dragging by the mouse** inside the window, from one pane to the other, onto a folder, or onto
+  the side bar, where **Ctrl** copies instead of moving; and to and from other programs.
 - **Bulk rename** with a live preview.
 - **Right click** makes a file or opens a terminal in the folder.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
@@ -128,14 +134,15 @@ Where the speed comes from:
   Simplified Chinese, Arabic, and Catalan. It starts in the one of the desktop.
 - **Dark and light themes**. On Omarchy, the system theme takes the colors of the desktop
   and follows them when they change.
+- **Everything from the keyboard**: the side bar with **F6**, and a palette of every command
+  with **Ctrl+Shift+P**.
 - **Offline**: Blodo never connects to anything on its own.
 
 | Two panes | Quick Look | Bulk rename |
 |---|---|---|
 | ![Two panes, side by side](design/readme/panes.webp) | ![A photograph seen over the list](design/readme/look.webp) | ![Numbering photographs, with a preview of their names](design/readme/rename.webp) |
 
-**What it does not do yet:** dragging files, changing permissions, and choosing which
-program opens a file.
+**What it does not do yet:** changing permissions, and choosing which program opens a file.
 
 ## Installation
 
@@ -185,7 +192,8 @@ the address. Remote connections need the corresponding GVfs backend on your desk
 | Delete, Ctrl+Z | Move to the trash, undo |
 | F2 | Rename one, or several at once |
 | Ctrl+T, Ctrl+Tab, Ctrl+W | Open a tab, go to the next one, close it |
-| Ctrl+G, Ctrl+P | Grid or list, one pane or two |
+| Ctrl+G, Ctrl+P, Ctrl+I | Grid or list, one pane or two, the panel on the right |
+| F6, Ctrl+Shift+P | Go to the side bar, the palette of every command |
 
 <details>
 <summary><strong>All the shortcuts</strong></summary>
@@ -201,10 +209,14 @@ the address. Remote connections need the corresponding GVfs backend on your desk
 | Ctrl+Enter | Open the folder in a tab behind, or go to the folder of a search result |
 | Ctrl+1…8, Ctrl+9 | Go to a tab, go to the last one |
 | Ctrl+Shift+T | Open the last closed tab again |
-| Ctrl+G | Grid or list (also **grid**, at the bottom) |
-| Ctrl+mouse wheel | Make grid thumbnails larger (up) or smaller (down) |
+| Ctrl+G, Alt+1, Alt+2 | Grid or list (also the pictures at the bottom) |
+| Ctrl+=, Ctrl+-, Ctrl+mouse wheel | Larger or smaller grid thumbnails |
 | Ctrl+P, Tab | Open or close the second pane, go to the other one |
 | Shift+F5, Shift+F6 | Copy or move the selection to the other pane |
+| Ctrl+I | The panel on the right, with what the cursor is on |
+| Ctrl+Shift+←, Ctrl+Shift+→ | Make a panel wider or narrower |
+| F6 | Go to the side bar: places, the trash, and the disks. Enter opens one, and Esc goes back |
+| Ctrl+Shift+P | The palette of every command there is now, with the keys that do it |
 | Space | Quick Look, when the filter is empty |
 | Ctrl+Space, Shift+↑, Shift+↓, Ctrl+A | Select one more or one less, extend the selection, select everything |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
@@ -244,9 +256,63 @@ written to the disk. Files in network folders keep their icon.
 ### Two panes
 
 **Ctrl+P** opens the same folder again on the right, and pressed again closes the pane that
-is not in use. The red line on a tab says which one is. Each pane has its own tabs, and
-closing the last one closes the pane. The order, the hidden files, and the grid are the same
-for both.
+is not in use. The red line on a tab says which one is. Each pane has its own tabs, its own
+path and arrows, and its own filter, and working in the one without the focus gives it the
+focus. Closing the last tab closes the pane. The order, the hidden files, and the grid are the
+same for both.
+
+The line between the side bar and the lists, the one between the two panes, and the one
+before the panel on the right can be dragged with the mouse, or moved 40 points at a time with
+**Ctrl+Shift+←** and **Ctrl+Shift+→**. A double click on one gives it back the width it had at
+first, and the widths are kept for next time.
+
+### Moving things with the mouse
+
+Press a file or a folder by its icon or its name, or a tile in the grid, and drag it. Over a folder
+of either pane it goes into that folder, over the rest of the other pane it goes into the folder
+that pane shows, and over the side bar it goes to that place, that disk, or the trash. **Ctrl**
+copies instead of moving, and what is about to happen is outlined and said by the pointer:
+`move 3 → Documents`. The trash takes nothing as a copy, since it would throw away what was to be
+copied: with **Ctrl** over it there is no target.
+
+Pressing one of several files that are selected and dragging takes all of them with it; letting it
+go without dragging leaves that one selected. **Esc**, closing the pane, or going to another folder
+gives it up. Nothing is dropped on the folder the files are already in, on a folder inside one of
+them, or on a pane that is still being read. The wheel still scrolls the lists meanwhile, where the
+desktop lets it, and a list also goes on by itself with the pointer near its top or its bottom.
+
+On Wayland and on X11 a drag also goes to other programs, and theirs come in. Under Sway and
+others like it it has to leave the window first, so not to one that lies over it. Out there the
+files are only offered: Blodo never moves nor deletes them, whatever the program that takes them
+does with them. Coming in, they go where they would have gone from one pane, with **Ctrl** copying
+instead of moving, and only the addresses that are files are taken.
+
+### The panel on the right
+
+**Ctrl+I** opens it, and so does its picture at the bottom. It follows the
+cursor: the name on top, what **Space** would show of it (a video stays still), and under it the size, the date, its
+pages or how long it lasts, and the folder it is in. With nothing under the cursor it says
+where you are. It hides itself while there is no room for the list beside it, and comes back
+when there is. It never takes the keys: the list keeps them, and the wheel over it scrolls
+what it shows.
+
+Files on a server, and those in the trash, are not read for it: it says only what is known of
+them. With **Ctrl+I** again it goes away, and nothing more is read for it.
+
+### The keyboard alone
+
+**F6** goes to the side bar, which walks the places, the trash, and the disks in the order they
+are drawn: the arrows move, **Home** and **End** go to the ends, **Enter** opens one in the
+pane with the focus, **Ctrl+Enter** opens it in a tab behind, and **F10** opens its menu.
+**Esc**, **F6**, or **→** go back to the list, and so does typing a letter, which filters as it
+always does.
+
+**Ctrl+Shift+P** opens a palette of every command that can be used now, with the keys that do
+the same at its right: the entries of the menus, the list and the grid, two panes, the panel,
+the order of the list, the search in the subfolders, the job in progress, undo, the tabs, the
+places, the trash, the disks, and the tabs of both panes. What you type keeps those whose names
+have every word, whatever the case or the accents. The arrows and **Page Up** and **Page Down**
+move, **Enter** does it, and **Esc** closes it.
 
 ### Bulk rename
 
@@ -279,7 +345,8 @@ a password are not supported.
 ### Settings
 
 **Ctrl+,** changes the theme, the language, where to start, whether one click opens, and
-hidden files. They are kept in `~/.config/explorer/settings.conf`. Japanese, Chinese,
+hidden files. The widths of the panels and the panel on the right are kept there too, as
+`side_width`, `split`, and `panel_width`. They are kept in `~/.config/explorer/settings.conf`. Japanese, Chinese,
 and Arabic need a font of the system that has their letters, such as those of Noto.
 
 ## Building

@@ -510,6 +510,13 @@ struct Haul {
     missed: u64 = 0u64
     miss: std.bytes.Bytes = std.bytes.Bytes.new()
     miss_code: i32 = 0
+    /// Symbolic links the destination would not keep, which were left out on their own, the first
+    /// of them and why.
+    lost: u64 = 0u64
+    lost_name: std.bytes.Bytes = std.bytes.Bytes.new()
+    lost_code: i32 = 0
+    /// More than one thing was selected, so one that cannot go does not stop the rest.
+    several: bool = false
     /// There is a folder made for the copy, so stopping leaves it half done.
     begun: bool = false
     /// How to call `move_entry`.
@@ -522,6 +529,8 @@ struct Haul {
 fn Haul.pass_over(mut h: Haul, name: [u8], code: i32) fails { std.os.Errno } {
     let own = code == std.os.EACCES || code == std.os.EPERM || code == std.os.EINVAL || code == std.os.ENAMETOOLONG
         || code == std.os.EFBIG || code == std.os.ENOENT || code == std.os.ELOOP || code == std.os.EEXIST || code == std.os.ENOTDIR || code == EILSEQ
+        // A folder of a network says this of a link, which it cannot keep, and takes the rest.
+        || code == std.os.ENOTSUP
     if !own { fail std.os.Errno { code } }
     h.leave_out(name, code)
 }
@@ -547,6 +556,27 @@ fn Haul.add_skipped(mut h: Haul, other: Haul) {
     h.skipped += other.skipped
 }
 
+/// Notes a symbolic link that the destination would not keep, which is left out on its own when
+/// something else goes with it. True if it is left out.
+fn Haul.left_out_link(mut h: Haul, name: [u8], code: i32) -> bool {
+    if !h.several || code != std.os.ENOTSUP { return false }
+    if h.lost == 0u64 {
+        h.lost_name = bytes_of(name)
+        h.lost_code = code
+    }
+    h.lost += 1u64
+    true
+}
+
+/// Adds the links another thread left out.
+fn Haul.add_lost(mut h: Haul, other: Haul) {
+    if h.lost == 0u64 && other.lost > 0u64 {
+        h.lost_name = other.lost_name.clone()
+        h.lost_code = other.lost_code
+    }
+    h.lost += other.lost
+}
+
 /// "Invalid or incomplete multibyte character": the disk cannot write that name.
 priv const EILSEQ: i32 = 84
 
@@ -558,6 +588,11 @@ fn Haul.missed_text(h: Haul, t: Texts) -> str {
 /// ", except 1 file (tubo: there is nothing in it to copy)", or nothing.
 fn Haul.skip_text(h: Haul, t: Texts) -> str {
     if h.skipped == 0u64 { "" } else { fill(t.except, [t.count_of(h.skipped, t.file), shown_name(h.skip.view_of()), t.nothing_inside.clone()]) }
+}
+
+/// ", except 1 file (enlace: the disk does not keep it)", or nothing.
+fn Haul.lost_text(h: Haul, t: Texts) -> str {
+    if h.lost == 0u64 { "" } else { fill(t.except, [t.count_of(h.lost, t.file), shown_name(h.lost_name.view_of()), t.reason(h.lost_code)]) }
 }
 
 /// A file as it was when it was copied. A folder has no size.
@@ -611,14 +646,14 @@ fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, t: Texts, 
     let folders: Vec<u64> = []
     let waits: Vec<u64> = []
     if make_room(from, into, copy, t, p, mut files, mut folders) is .Some(why) { return bad(why.clone()) }
-    let h = Haul { moving: !copy, flag }
+    let h = Haul { moving: !copy, flag, several: from.len() > 1u64 }
     let landed = Vec.from_fn<Landing>(from.len(), { _ => Landing {} })
     // First the files, by several threads. Then the folders, one at a time and each by several threads.
     let some = Vec.from_fn<Landing>(files.len(), { _ => Landing {} })
     let each = if files.len() > 0u64 && (path_turns(parent_of(from[files[0u64]])) || path_turns(into)) { files.len() } else { HANDFUL }
     let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     std.tasks.par_for_chunks_mut<Landing>(mut some[0u64..some.len()], std.num.max(each, 1u64), |chunk: u64, mut part: [Landing]| -> () {
-        let mine = Haul { moving: !copy, alone: files.len() <= each, flag }
+        let mine = Haul { moving: !copy, alone: files.len() <= each, flag, several: from.len() > 1u64 }
         for k in 0u64..part.len {
             if over.load(.Relaxed) { break }
             part[k].land(from[files[chunk * each + k]], into, copy, t, p, mut mine)
@@ -634,6 +669,7 @@ fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, t: Texts, 
             let marks = mine.seen.values_view()
             for i in 0u64..keys.len { let _ = h.seen.put(keys[i], marks[i]) }
             h.add_skipped(mine)
+            h.add_lost(mine)
         }
         landed[files[k]] = std.mem.take(mut some[k])
         if landed[files[k]].put is .Some(.Waits) { waits.push(files[k]) }
@@ -676,11 +712,16 @@ fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, t: Texts, 
     let did = t.count_of(n, if copy { t.item_copied } else { t.item_moved })
     let missed = if copy { h.missed_text(t) } else { "" }
     let bare = if copy { h.skip_text(t) } else { "" }
+    let lost = h.lost_text(t)
     let text = if trouble is .Some(why) { if n == 0u64 { why.clone() } else { "$why ($did)" } }
         else if stopped { fill(t.stopped_after, [did]) }
-        else if n == 0u64 { if copy && h.skipped > 0u64 { fill(t.cannot_copy, [shown_name(h.skip.view_of()), t.nothing_inside.clone()]) } else { t.was_here.clone() } }
-        else if n == 1u64 { fill(if copy { t.one_copied } else { t.one_moved }, [shown_name(leaf(pairs[0u64].to)), "$missed$bare"]) }
-        else { "$did$missed$bare" }
+        else if n == 0u64 {
+            if lost.len > 0u64 { fill(if copy { t.cannot_copy } else { t.cannot_move }, [shown_name(h.lost_name.view_of()), t.reason(h.lost_code)]) }
+            else if copy && h.skipped > 0u64 { fill(t.cannot_copy, [shown_name(h.skip.view_of()), t.nothing_inside.clone()]) }
+            else { t.was_here.clone() }
+        }
+        else if n == 1u64 { fill(if copy { t.one_copied } else { t.one_moved }, [shown_name(leaf(pairs[0u64].to)), "$missed$bare$lost"]) }
+        else { "$did$missed$bare$lost" }
     let made: Vec<Copied> = []
     // What each copy made, so undo tells it from whatever has its name later.
     if copy { for m in pairs { made.push(copied_at(m.to.clone())) } }
@@ -692,7 +733,7 @@ fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, t: Texts, 
     let undo: Undo = if copy { if made.len() == 0u64 { .Nothing } else { .Copy { made: move made } } }
         else if n == 0u64 { .Nothing }
         else { .Move { pairs: move pairs } }
-    Outcome { text: move text, bad: trouble is .Some(_) || missed.len > 0u64 || bare.len > 0u64, undo: move undo, dir: into.clone(), names: move names }
+    Outcome { text: move text, bad: trouble is .Some(_) || missed.len > 0u64 || bare.len > 0u64 || lost.len > 0u64, undo: move undo, dir: into.clone(), names: move names }
 }
 
 /// Moves or copies one thing into the folder `into`, and keeps what came of it.
@@ -805,7 +846,11 @@ priv fn put_one(path: std.path.OsPath, into: std.path.OsPath, copy: bool, t: Tex
             try { return .Done { to: move_into(path, into, name.view_of(), is_dir, h.alone, h.flag, start)? } } catch { e => e.code }
         }
         if code == CROWDED { return .Waits }
-        if code != std.os.EXDEV { fail Trouble { text: fill(t.cannot_move, [said, t.reason(code)]) } }
+        if code != std.os.EXDEV {
+            // A link this disk would not keep is left out, and the rest goes on.
+            if (st.mode.to_u32() & S_IFMT) == S_IFLNK && h.left_out_link(name, code) { return .Nothing }
+            fail Trouble { text: fill(t.cannot_move, [said, t.reason(code)]) }
+        }
         // It goes to another disk, so it is copied first and only then removed from here.
         if !may_change(home) { fail Trouble { text: fill(t.cannot_move, [said, t.no_access.clone()]) } }
     }
@@ -818,7 +863,11 @@ priv fn put_one(path: std.path.OsPath, into: std.path.OsPath, copy: bool, t: Tex
         let made = try { copy_to(path, to, key, p, mut h)? } catch {
             Taken {} => continue
             Stopped {} => fail Stopped {}
-            std.os.Errno { code } => fail Trouble { text: fill(t.cannot_copy, [said, t.reason(code)]) }
+            // A link this disk would not keep is left out, and the rest goes on.
+            std.os.Errno { code } => {
+                if (st.mode.to_u32() & S_IFMT) == S_IFLNK && h.left_out_link(name, code) { return .Nothing }
+                fail Trouble { text: fill(t.cannot_copy, [said, t.reason(code)]) }
+            }
         }
         // A pipe, a socket or a device is not a copy, so it does not take the name.
         if copy && !made { return .Nothing }

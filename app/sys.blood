@@ -126,6 +126,34 @@ extern service Desktop {
     fn files_held() -> u32 = "blood_linux_files_held"
     /// The files another program copied, or 0.
     fn files_read(host: u64, mut out: [u8]) -> u64 = "blood_linux_files_read"
+    /// Files that go out with a drag of the mouse: their addresses, and their paths one a line. 0 if
+    /// they stay in the window, 2 if the button is already up and there is no drag any more.
+    fn drag_start(host: u64, list: [u8], plain: [u8]) -> u32 = "blood_linux_drag_start"
+    /// What the drag over the window is doing, and the addresses of another program's.
+    fn drag_state(host: u64, mut out: DragLook, mut uris: [u8]) -> u32 = "blood_linux_drag_state"
+    /// What the window takes from the drag over it, and how: a move unless `copy`.
+    fn drag_answer(host: u64, ok: u32, copy: u32) -> u32 = "blood_linux_drag_answer"
+    /// The drag over the window ended here, and a job took it or not.
+    fn drag_done(host: u64, took: u32) -> u32 = "blood_linux_drag_done"
+    /// Whether files go out as soon as they are carried, and not at the edge of the window.
+    fn drag_early(host: u64) -> u32 = "blood_linux_drag_early"
+    /// How this window's own drag out ended: 0 none, 1 out, 2 finished, 3 cancelled.
+    fn drag_out(host: u64) -> u32 = "blood_linux_drag_out"
+}
+
+/// What a drag over the window is doing, as `Desktop.drag_state` writes it. `phase` is 0 for
+/// nothing, 1 over the window and 2 let go here; `action` is 0 none, 1 copy or 2 move, as the
+/// compositor chose. `fresh` says the addresses in `len` are new.
+@derive(Copy)
+@repr(C)
+struct DragLook {
+    phase: u32 = 0u32
+    own: u32 = 0u32
+    action: u32 = 0u32
+    fresh: u32 = 0u32
+    x: f32 = 0.0
+    y: f32 = 0.0
+    len: u64 = 0u64
 }
 
 /// `struct statvfs` on 64-bit glibc.

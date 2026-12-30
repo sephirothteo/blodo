@@ -144,6 +144,8 @@ typedef struct LinuxShell {
     struct wp_cursor_shape_device_v1 *cur_dev;
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
+    uint32_t              ptr_press_serial; // the press that may still be held: the one a drag starts with
+    bool                  drag_mods; // the desktop heeds Ctrl during a drag: see blood_linux_drag_early
     bool                  ptr_inside;
     uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
     struct wl_output     *wl_out[MAX_OUTPUTS];
@@ -328,6 +330,13 @@ UI_LINUX_INTERNAL bool     ui_linux_ime_queue_commit_locked(LinuxShell *s, const
 UI_LINUX_INTERNAL void     ui_linux_ti_clear_pending_locked(LinuxShell *s);
 #endif
 
+// Matches `DragLook` in app/sys.blood, which the app fills with either backend's drag state.
+typedef struct {
+    uint32_t phase, own, action, fresh;
+    float    x, y;
+    uint64_t len;
+} BloodDragLook;
+
 // Wayland backend (wayland_linux.c).
 UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
 UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
@@ -347,6 +356,27 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
 UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
 #endif
 
+// Files on the clipboard, which both backends serve: desktop_linux.h holds the staged list and
+// the formats other programs read. The mutex makes one read or write of that list atomic.
+#define FILES_LIST    "text/uri-list"
+#define FILES_GNOME   "x-special/gnome-copied-files"
+#define FILES_KDE_CUT "application/x-kde-cutselection"
+
+// What a drag is doing, and the actions Wayland's data device manager and XDND both name.
+#define DND_NONE    0u
+#define DND_OVER    1u
+#define DND_DROPPED 2u
+#define DND_COPY    1u
+#define DND_MOVE    2u
+
+UI_LINUX_INTERNAL void     files_lock(void);
+UI_LINUX_INTERNAL void     files_unlock(void);
+UI_LINUX_INTERNAL void     files_drop(void);
+UI_LINUX_INTERNAL void     files_hold(const void *holder);
+UI_LINUX_INTERNAL void     files_forget(const void *src);
+UI_LINUX_INTERNAL bool     files_owned_by(const void *holder);
+UI_LINUX_INTERNAL uint8_t *files_snapshot(const void *src, const char *mime, size_t *len);
+
 // X11/XCB backend (x11_linux.c).
 UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
 UI_LINUX_INTERNAL bool     x11_panel_origin(LinuxShell *s, float *xy);
@@ -362,5 +392,11 @@ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
+UI_LINUX_INTERNAL uint64_t x11_clip_files_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_start(LinuxShell *s, const uint8_t *list, uint64_t list_len, const uint8_t *plain, uint64_t plain_len);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_state(LinuxShell *s, BloodDragLook *out, uint8_t *uris, uint64_t cap);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_answer(LinuxShell *s, uint32_t ok, uint32_t copy);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_done(LinuxShell *s, uint32_t took);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_out(LinuxShell *s);
 
 #endif // UI_LINUX_HAS_SHELL

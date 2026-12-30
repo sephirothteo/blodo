@@ -22,11 +22,15 @@ test targets plus `verify` dependencies were stripped from the manifests.
 | `linux/wgpu_linux.c` | Vulkan-only initialization, deferred creation of unused pipelines at startup, and room for 1024 images at once for grid thumbnails. |
 | `linux/shell_linux.c`, `linux/ui_linux.h`, `linux/wgpu_linux.c` | The first window starts building its renderer on a worker while the shell connects to the display. The opening thread joins the worker before using the renderer or when opening fails. |
 | `linux/desktop_linux.h`, `linux/shell_linux.h`, `linux/wayland_linux.c`, `linux/wayland_stubs.c` | Window icon, KDE titlebar colors (including live theme switching), and Wayland file clipboard supporting URI lists, GNOME format, and KDE cut markers. |
+| `linux/desktop_linux.h`, `linux/shell_linux.h`, `linux/wayland_linux.c`, `linux/wayland_stubs.c` | Dragging files to and from other programs on Wayland, with a data source of its own beside the clipboard's; under X11 the new calls do nothing. |
+| `linux/desktop_linux.h`, `linux/shell_linux.h`, `linux/wayland_linux.c`, `linux/x11_linux.c` | The file clipboard on X11 as well as Wayland: URI list, GNOME format, and KDE cut mark served from the shared staged files, with INCR for a body too big for one request. |
+| `linux/shell_linux.h`, `linux/x11_linux.c` | Dragging files to and from other programs on X11 (XDND 5), both directions, with Ctrl for copy, XdndProxy, an X11 pointer grab, and INCR for long address lists. |
 | `linux/chain_linux.h`, `linux/text_linux.c`, `linux/wgpu_linux.c`, `linux/ui_linux.h`, `package.blood` | On-demand Fontconfig initialization for fallback fonts, HarfBuzz shaping for measurement and drawing, FriBidi RTL ordering for Arabic/Hebrew, and ignoring explicit bidi override/isolate controls in filenames. |
 | `README.md` | How to build wgpu-native with small GPU allocations (`tools/wgpu.sh`). |
 
 The text patch uses Blood 0.0.26’s Fontconfig lookup and line metrics. The file clipboard
-uses its Wayland data-source queue alongside the native text clipboard.
+shares its staged files between the Wayland data-source queue and the X11 selection, beside the
+native text clipboard.
 
 When upgrading Blood, replace the vendored `pkg/ui` and `pkg/abi` sources from the new tag,
 reapply the local patches above, and run `blood pkg update` to refresh `package.lock`.

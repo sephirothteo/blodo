@@ -43,18 +43,21 @@ priv fn push_address(mut out: std.bytes.Bytes, path: [u8]) {
 }
 
 /// Files as the clipboard carries them: a list of addresses for most programs, and GNOME's way,
-/// which starts with what to do with them.
-pub struct Parcel { list: std.bytes.Bytes, gnome: std.bytes.Bytes }
+/// which starts with what to do with them. The plain list is what a drag offers, one path a line.
+pub struct Parcel { list: std.bytes.Bytes, gnome: std.bytes.Bytes, plain: std.bytes.Bytes }
 
 pub fn Parcel.of(paths: Vec<std.path.OsPath>, cut: bool) -> Parcel {
     let list = std.bytes.Bytes.new()
     let gnome = std.bytes.Bytes.new()
+    let plain = std.bytes.Bytes.new()
     gnome.push_str(if cut { "cut" } else { "copy" })
     for p in paths {
         push_address(mut list, p.view_of())
         list.push_str("\r\n")
         gnome.push_str("\n")
         push_address(mut gnome, p.view_of())
+        plain.push_bytes(p.view_of())
+        plain.push_byte('\n')
     }
-    Parcel { list, gnome }
+    Parcel { list, gnome, plain }
 }

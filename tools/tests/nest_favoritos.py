@@ -51,9 +51,9 @@ try:
     # More than there is room for.
     p.move(X0 + 700, Y0 + 700); key(30, CTRL); key(D, CTRL); check("treinta de una vez", eventually(lambda: len(kept()) == 32), len(kept())); full = side("4")
     p.move(X0 + 60, Y0 + 300); [(p.wheel(15), time.sleep(0.02)) for _ in range(60)]; time.sleep(0.6); end = side("5"); check("la rueda la mueve", end.tobytes() != full.tobytes())
-    # The disks are at the end, and a press goes to what is under the pointer.
+    # The disks are at the end, and a press goes to what is under the pointer. DISKS says how many this computer has.
     n = len(shown("fav.log")); click(60, 730 - 48); check("al final están los discos", eventually(lambda: len(shown("fav.log")) > n and not shown("fav.log")[-1].startswith(W)), shown("fav.log")[n:])
-    click(SIDE + 60, 400, code=0x110); key(LEFT); click(60, 730 - 8 - 60 * 3 - 14 - 40 - 16); time.sleep(0.2); last = shown("fav.log")[-1]; check("y encima, la última favorita", last.startswith(W + "/muchas/m2"), last)
+    click(SIDE + 60, 400, code=0x110); key(LEFT); click(60, 730 - 8 - 32 - 60 * int(os.environ.get("DISKS", 3)) - 24 - 14 - 40 - 16); time.sleep(0.2); last = shown("fav.log")[-1]; check("y encima, la última favorita", last.startswith(W + "/muchas/m2"), last)
     [(p.move(X0 + 60, Y0 + 300), p.wheel(-15), time.sleep(0.02)) for _ in range(60)]; time.sleep(0.6); p.move(X0 + 700, Y0 + 700); time.sleep(0.2); click(60, own(1)); check("y vuelve al principio", eventually(lambda: shown("fav.log")[-1] == W + "/muchas"), shown("fav.log")[-1:])
     a.terminate(); a.wait(3)
 finally:

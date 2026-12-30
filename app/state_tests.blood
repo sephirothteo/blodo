@@ -84,6 +84,7 @@ priv fn wishes(mut a: App) -> str {
             .Unhold => "vacía el portapapeles"
             .First { at, .. } => "primero ${at.len()}"
             .Hold { paths, cut, .. } => "guarda ${paths_text(paths)} para ${if cut { "mover" } else { "copiar" }}"
+            .Lend { paths } => "presta ${paths_text(paths)}"
             .Read => "lee el portapapeles"
             .Stop { .. } => "para"
             .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"
@@ -560,7 +561,7 @@ test "shift and ctrl select as everywhere" {
     assert a.pane.count == 0u64
     // Dragging selects what it passes over.
     a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
-    a.drag_to(100.0, row_top(2u64))
+    a.drag_to(100.0, row_top(2u64), ui.Mods {})
     assert screen(a) == "a [b] [c] d e"
 }
 
@@ -608,7 +609,7 @@ test "the right of a row in the list is the background" {
     a.cancel()
     // Dragging into the edge still takes the rows on the way.
     a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
-    a.drag_to(room - 2.0, row_top(4u64))
+    a.drag_to(room - 2.0, row_top(4u64), ui.Mods {})
     assert a.pane.count == 4u64 && a.pane.cursor == 4u64
 }
 
@@ -1115,7 +1116,7 @@ test "the menu goes round with the arrows and skips what is off" {
 
 priv fn trail(a: App) -> str {
     let out = ""
-    for c in a.crumbs() { out.push("${c.label}=${c.path.to_str_lossy()} ") }
+    for c in a.crumbs(a.pane) { out.push("${c.label}=${c.path.to_str_lossy()} ") }
     out
 }
 

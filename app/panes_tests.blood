@@ -193,6 +193,43 @@ test "a folder that goes away on the other side only changes that side" {
     assert a.mode is .Rename { .. } && wishes(mut a) == "olvida 3"
 }
 
+test "a name being written is finished in its own pane before the panes change over" {
+    let a = two_panes()
+    let _ = a.cross()
+    assert !a.right
+    let _ = wishes(mut a)
+    let .Some(e) = a.pane.page.list.find(b"nota") else { assert false; return }
+    a.mode = .Rename { entry: e }
+    a.field.set("nota2")
+    // A change of the filter of the other pane that leaves it as it was, so the panes trade.
+    let field = q_of(a)
+    let still = ui.FieldChange { operation: .Type, selection: field.selection, text: "" }
+    a.take(.At { right: true, msg: .Query { change: still } })
+    assert a.right
+    // The name went to the file of the pane it was being written in.
+    assert a.mode is .Browse
+    assert wishes(mut a) == "renombra /casa/nota a nota2"
+    // And there is nothing left to be applied to the other one.
+    a.accept()
+    assert wishes(mut a) == ""
+}
+
+test "the panel cannot be made wider than the room it has, and so it stays" {
+    let a = opened(["docs/", "nota"])
+    a.take(.Panel)
+    let _ = a.resize(ui.Size { w: 1_000.0, h: 700.0 })
+    let _ = wishes(mut a)
+    assert a.panel_on() && a.panel_w() == PANEL_DEFAULT
+    // Each press to the left makes it wider, up to the room there is.
+    for i in 0u64..20u64 { a.key(.Left, ui.Mods { cmd: true, shift: true }) }
+    assert a.panel_on() && a.panel_w() >= PANEL_LEAST && a.panel_w() < PANEL_MOST
+    // One more still moves the panel, and not the side bar.
+    let side = a.side()
+    let wide = a.panel_w()
+    a.key(.Left, ui.Mods { cmd: true, shift: true })
+    assert a.panel_on() && a.side() == side && a.panel_w() == wide
+}
+
 test "the same folder on both sides has one watch, which stays while either needs it" {
     let a = opened(["docs/", "nota"])
     a.take(.Split)
@@ -425,7 +462,7 @@ test "the wheel turns the list that is under the pointer" {
     // Its end is that of its own list.
     a.take(.At { right: false, msg: .Wheel { dy: 90_000.0, precise: true } })
     let .Some(q) = a.other else { return }
-    assert q.scroll == a.furthest_in(q) && q.scroll > 5_000.0
+    assert q.scroll == a.furthest_in(q, !a.right) && q.scroll > 5_000.0
 }
 
 test "going to the other pane is being done with the name that was being written" {
@@ -600,7 +637,7 @@ test "going to the grid and back, or to another width, keeps the place on both s
     a.take(.Split)
     assert is_whole(a, a.pane.cursor)
     a.take(.Split)
-    assert (if a.other is .Some(p) { a.sight_of(p).0 <= 150u64 && a.sight_of(p).1 > 150u64 } else { false })
+    assert (if a.other is .Some(p) { a.sight_of(p, !a.right).0 <= 150u64 && a.sight_of(p, !a.right).1 > 150u64 } else { false })
 }
 
 test "the two fit side by side, and each point belongs to who is drawn there" {
@@ -699,4 +736,147 @@ test "the pictures of both sides are wanted, those with the focus first" {
     let .Some(p) = a.other else { return }
     let shot: fn(App, Pane) -> bool = { a, p => a.shot_of(p.page, p.rows[0u64].to_u64()) is .Some(_) }
     assert shot(a, a.pane) && shot(a, p)
+}
+
+/// A change of a field that writes `text` where its caret is.
+priv fn typed_in(f: ui.TextField, text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Type, selection: f.selection, text: text.clone() }
+}
+
+test "the bar of the pane without the focus acts on that pane, and takes the focus there" {
+    // The left one is /casa and the right one /casa/docs, which has the focus.
+    let a = two_panes()
+    let _ = a.cross()
+    assert !a.right
+    // A step of the path of the right one goes there.
+    a.take(.At { right: true, msg: .Crumb { ix: 0u64 } })
+    assert a.right && (a.mode is .Browse)
+    assert wishes(mut a) == "lee /casa"
+    // The filter of the left one filters it alone, keeping what was typed before.
+    let _ = wishes(mut a)
+    let field = if !a.right { a.pane.query } else { q_of(a) }
+    a.take(.At { right: false, msg: .Query { change: typed_in(field, "fot") } })
+    assert !a.right
+    assert a.pane.query.value == "fot" && screen(a) == "[fotos]"
+    assert q_of(a).value.len == 0u64
+    a.take(.At { right: false, msg: .Query { change: typed_in(a.pane.query, "os") } })
+    assert a.pane.query.value == "fotos"
+    // An arrow of the other one, too: its folder on its way is /casa, whose way up is /.
+    a.take(.At { right: true, msg: .Up })
+    assert a.right
+    assert wishes(mut a) == "lee /"
+}
+
+/// The field of the filter of the pane without the focus.
+priv fn q_of(a: App) -> ui.TextField {
+    let .Some(p) = a.other else { return ui.TextField {} }
+    p.query.clone()
+}
+
+test "the widths of the panes add up to the window, however wide it is and however it is made" {
+    let a = opened(["docs/", "nota", "fotos/"])
+    a.panel = true
+    a.side_size = 260.0
+    a.split = 0.37
+    a.panel_size = 421.0
+    for w in [480.0f32, 600.0, 860.0, 1_000.0, 1_340.0, 1_900.0, 3_840.0] {
+        let _ = a.resize(ui.Size { w, h: 760.0 })
+        // One pane: the side bar, its list and the panel take all of it.
+        assert (a.side() + a.pane_w(false) + a.panel_w() - w).abs() < 1.0
+        assert a.pane_w(false) == a.pane_w(false).round()
+        assert a.pane_w(false) >= PANE_LEAST || a.panel_w() == 0.0
+    }
+    a.take(.Split)
+    for w in [480.0f32, 860.0, 1_000.0, 1_340.0, 1_900.0, 3_840.0] {
+        let _ = a.resize(ui.Size { w, h: 760.0 })
+        let left = a.pane_w(false)
+        let right = a.pane_w(true)
+        assert (a.side() + left + 1.0 + right + a.panel_w() - w).abs() < 1.5
+        assert left >= PANE_LEAST && right >= PANE_LEAST
+        assert right == right.round()
+        // Where there is room to spare, the share is the one that was chosen.
+        if left > PANE_LEAST && right > PANE_LEAST { assert (left / (left + right) - a.split).abs() < 0.01 }
+    }
+}
+
+test "a width is kept as far as it may go, and comes back when there is room again" {
+    let a = opened(["docs/"])
+    a.side_size = 999.0
+    assert a.side() == SIDE_MOST
+    a.side_size = SIDE
+    a.panel = true
+    a.panel_size = 999.0
+    assert a.panel_w() == PANEL_MOST
+    a.panel = false
+    // With two panes the side bar leaves each list its least.
+    a.side_size = 400.0
+    a.split = 0.5
+    a.take(.Split)
+    let _ = a.resize(ui.Size { w: 860.0, h: 700.0 })
+    assert a.side() == 860.0 - 2.0 * PANE_LEAST - 1.0
+    assert a.pane_w(false) >= PANE_LEAST && a.pane_w(true) >= PANE_LEAST
+    let _ = a.resize(ui.Size { w: 1_180.0, h: 700.0 })
+    assert a.side() == 400.0
+    // A share that would leave a pane too narrow is made as wide as it may be, and no further.
+    a.split = 0.99
+    assert a.pane_w(false) >= PANE_LEAST && a.pane_w(true) >= PANE_LEAST
+    assert a.split == 0.99
+}
+
+test "a line can be dragged where it is put, and what is chosen is kept once" {
+    let a = opened(["docs/"])
+    a.panel = true
+    let _ = a.resize(ui.Size { w: 1_180.0, h: 760.0 })
+    // The side bar.
+    a.grab_line(.Side, 1u32)
+    a.grip_to(300.0)
+    assert a.side() == 300.0 && a.drag is .Line { .. }
+    assert wishes(mut a) == ""
+    a.grip_release(true)
+    assert a.drag is .None
+    assert wishes(mut a) == "ajusta side_width = 300"
+    // Its limits.
+    a.grab_line(.Side, 1u32)
+    a.grip_to(10.0)
+    assert a.side() == SIDE_LEAST
+    a.grip_to(5_000.0)
+    assert a.side() == SIDE_MOST
+    a.grip_release(true)
+    let _ = wishes(mut a)
+    // A second press on it gives back the width it had at first.
+    a.grab_line(.Side, 2u32)
+    assert a.side_size == SIDE && a.drag is .None
+    assert wishes(mut a) == "ajusta side_width = 212"
+    // The panel.
+    a.grab_line(.Panel, 1u32)
+    a.grip_to(900.0)
+    assert a.panel_w() == 280.0
+    a.grip_to(1_180.0)
+    assert a.panel_w() == PANEL_LEAST
+    a.grip_to(0.0)
+    assert a.panel_w() == PANEL_MOST
+    a.grip_release(true)
+    assert wishes(mut a) == "ajusta panel_width = 640"
+    a.grab_line(.Panel, 2u32)
+    assert a.panel_w() == PANEL_DEFAULT
+    let _ = wishes(mut a)
+    // Between the panes, each keeping its least.
+    a.take(.Split)
+    let _ = a.resize(ui.Size { w: 1_180.0, h: 760.0 })
+    let _ = wishes(mut a)
+    a.grab_line(.Split, 1u32)
+    a.grip_to(500.0)
+    assert a.pane_w(false) == 500.0 - a.side()
+    a.grip_to(0.0)
+    assert a.pane_w(false) == PANE_LEAST
+    a.grip_release(false)
+    assert wishes(mut a) == ""
+    a.grab_line(.Split, 1u32)
+    a.grip_to(5_000.0)
+    assert a.pane_w(true) == PANE_LEAST
+    a.grip_release(true)
+    // What it says is the share of the left one, per mille.
+    let span = 1_180.0 - a.side() - a.panel_w() - 1.0
+    let kept = ((span - PANE_LEAST) / span * 1_000.0).round().to_u64()
+    assert wishes(mut a) == "ajusta split = $kept"
 }

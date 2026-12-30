@@ -146,6 +146,33 @@ pub struct AuthTexts {
     too_long: str
 }
 
+/// What the chrome says: the small buttons of the foot, the headings of the side bar, and what the
+/// pointer says when something is carried. Apart from the rest because Blood makes no JSON of a
+/// struct with many more fields than `Texts` has.
+@derive(std.Json)
+pub struct ChromeTexts {
+    /// One pane or two.
+    panes: str
+    /// The panel on the right, with what is under the cursor.
+    panel: str
+    /// The disks of this computer, apart from those of the network.
+    devices: str
+    network: str
+    /// Where something is: `{0}` is the folder.
+    in_folder: str
+    /// What the palette of commands asks for: `{0}` is what is ordered the list.
+    sort_by: str
+    commands_hint: str
+    nothing_found: str
+    new_tab: str
+    close_tab: str
+    reopen_tab: str
+    /// What carrying something with the mouse says by the pointer: what it is, and the folder it
+    /// would go into.
+    carry_move: str
+    carry_copy: str
+}
+
 /// How a name is refused before anything uses it. They sit in a group of their own because what
 /// `Texts` writes as JSON is already as much as it may hold.
 @derive(std.Json)
@@ -515,6 +542,7 @@ pub struct Texts {
     undoing: UndoTexts
     remote: RemoteTexts
     auth: AuthTexts
+    chrome: ChromeTexts
     /// 0: the archive, 1: how much there was, 2: how much it takes, 3: `except`.
     packed: str
     pack_stopped: str

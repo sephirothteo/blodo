@@ -1,0 +1,156 @@
+/// The lines between the side bar, the panes and the panel. Each can be dragged to make one wider
+/// and the other narrower, and a double click gives back the width it had at first.
+namespace explorer
+
+/// How wide the place is that can be grabbed, although the line is one point.
+priv const GRIP: f32 = 7.0
+
+/// Where each line is in the window, from the left, and which one it is.
+fn App.lines(a: App) -> Vec<(Edge, f32)> {
+    let out: Vec<(Edge, f32)> = []
+    if a.side() > 0.0 { out.push((.Side, a.side() - 1.0)) }
+    if a.two() { out.push((.Split, a.side() + a.pane_w(false))) }
+    if a.panel_on() { out.push((.Panel, a.size.w - a.panel_w())) }
+    out
+}
+
+/// The lines as narrow places that can be grabbed. They lie over the panels and take no room from
+/// them, so that the widths are only those of the panels.
+priv fn grips(a: App, mut v: ui.View<Msg>) {
+    let lines = a.lines()
+    if lines.len() == 0u64 { return }
+    let top = if a.two() { 0.0 } else { BAR }
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("grips", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: FOOT }, style }) { mut v =>
+        v.stack("over", ui.Box { h: .Fill }) { mut v =>
+            for k in 0u64..lines.len() {
+                let (line, x) = lines[k]
+                v.col_at("grip", k, ui.Box { h: .Fill, pad: ui.Insets { left: x - 3.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.stack("at", ui.Box { w: .Fixed { pt: GRIP }, h: .Fill }) { mut v => () }
+                    v.on_input { move e => match e.kind {
+                        .Down { button: .Left, clicks } => .Send(.Grip { line, clicks, x: e.rect.x + e.x }),
+                        .Move => .Send(.GripTo { x: e.rect.x + e.x }),
+                        .Leave => .Send(.GripOver { on: false }),
+                        .Up { .. } => .Send(.GripRelease { done: true }),
+                        .Cancel => .Send(.GripRelease { done: false }),
+                        _ => .Pass
+                    } }
+                }
+            }
+        }
+    }
+}
+
+/// The pointer is over a line: it has another shape to say it can be moved.
+pub fn App.pointer(a: App) -> ui.PointerCursor {
+    if a.drag is .Line { .. } || a.line_hot { .ResizeEW } else { .Default }
+}
+
+/// The line is held.
+pub fn App.grab_line(mut a: App, line: Edge, clicks: u32) {
+    // A second press on it puts it back where it was at first.
+    if clicks >= 2u32 {
+        a.reset_line(line)
+        return
+    }
+    a.drag = .Line { line }
+    a.focus = .List
+}
+
+/// The pointer moved while a line is held, `x` being its place in the window.
+pub fn App.grip_to(mut a: App, x: f32) {
+    let .Line { line } = a.drag else {
+        a.line_hot = true
+        return
+    }
+    // What was on screen in either list stays where it is.
+    a.keep_place({ mut a => a.move_line(line, x) })
+}
+
+/// The button went up. What was chosen is kept in the file once, and not for every movement.
+pub fn App.grip_release(mut a: App, done: bool) {
+    let .Line { line } = a.drag else { return }
+    a.drag = .None
+    if !done { return }
+    a.hold_line(line)
+    let change = a.line_change(line)
+    a.wants.push(.Keep { change })
+}
+
+/// Says the pointer is on a line, or is not.
+pub fn App.grip_over(mut a: App, on: bool) {
+    if !on && (a.drag is .Line { .. }) { return }
+    a.line_hot = on
+}
+
+/// Puts a line where `x` of the window is, as far as it may go.
+priv fn App.move_line(mut a: App, line: Edge, x: f32) {
+    match line {
+        .Side => a.side_size = std.num.min(std.num.max(x.round(), SIDE_LEAST), SIDE_MOST)
+        .Split => {
+            let room = a.size.w - a.side() - a.panel_w()
+            let span = std.num.max(room - 1.0, 2.0)
+            let least = std.num.min(PANE_LEAST, (span / 2.0).floor())
+            let left = std.num.min(std.num.max(x - a.side(), least), span - least)
+            a.split = std.num.min(std.num.max(left / span, 0.05), 0.95)
+        }
+        .Panel => a.panel_size = std.num.min(std.num.max((a.size.w - x).round(), PANEL_LEAST), a.panel_most())
+    }
+}
+
+/// Gives a line back the place it had at first.
+priv fn App.reset_line(mut a: App, line: Edge) {
+    match line {
+        .Side => a.side_size = SIDE
+        .Split => a.split = 0.5
+        .Panel => a.panel_size = PANEL_DEFAULT
+    }
+    a.hold_line(line)
+    let change = a.line_change(line)
+    a.wants.push(.Keep { change })
+}
+
+/// The width of a line, as the settings keep it.
+priv fn App.line_change(a: App, line: Edge) -> Change {
+    if line is .Side { return Change { key: "side_width", value: whole_text(a.side_size.round().to_u64()) } }
+    if line is .Split { return Change { key: "split", value: whole_text((a.split * 1_000.0).round().to_u64()) } }
+    Change { key: "panel_width", value: whole_text(a.panel_size.round().to_u64()) }
+}
+
+/// The settings have the widths there are now.
+priv fn App.hold_line(mut a: App, line: Edge) {
+    if line is .Side { a.settings.side_width = a.side_size }
+    if line is .Split { a.settings.split = a.split }
+    if line is .Panel { a.settings.panel_width = a.panel_size }
+}
+
+/// Moves a line `by` points from the keyboard: the one between the panes, or the one of the panel
+/// when there is one pane and the panel shows, or else the one of the side bar.
+pub fn App.tune_lines(mut a: App, by: f32) {
+    if a.two() {
+        let room = a.size.w - a.side() - a.panel_w()
+        let span = std.num.max(room - 1.0, 2.0)
+        let least = std.num.min(PANE_LEAST, (span / 2.0).floor())
+        let left = std.num.min(std.num.max(a.pane_w(false) + by, least), span - least)
+        a.keep_place({ mut a => a.split = std.num.min(std.num.max(left / span, 0.05), 0.95) })
+        a.hold_line(.Split)
+        let change = a.line_change(.Split)
+        a.wants.push(.Keep { change })
+        return
+    }
+    if a.panel_on() {
+        let x = a.size.w - a.panel_w() + by
+        a.keep_place({ mut a => a.move_line(.Panel, x) })
+        a.hold_line(.Panel)
+        let change = a.line_change(.Panel)
+        a.wants.push(.Keep { change })
+        return
+    }
+    if a.side() > 0.0 {
+        let x = a.side() + by
+        a.keep_place({ mut a => a.move_line(.Side, x) })
+        a.hold_line(.Side)
+        let change = a.line_change(.Side)
+        a.wants.push(.Keep { change })
+    }
+}

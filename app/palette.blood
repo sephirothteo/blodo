@@ -1,0 +1,202 @@
+/// The palette of commands: every action there is, what it is called, the keys that do it, and
+/// what is typed to find it among them.
+namespace explorer
+
+/// A line of the palette.
+pub struct Command { label: str, keys: str, msg: Msg }
+
+/// How many of them show at once, and how tall a line is.
+priv const ROWS: u64 = 10u64
+priv const COMMAND_H: f32 = 30.0
+priv const COMMANDS_W: f32 = 520.0
+priv const COMMANDS_TOP: f32 = 54.0
+
+/// Opens the palette, with nothing typed and the first one marked.
+pub fn App.open_commands(mut a: App) {
+    if a.mode is .Commands { return }
+    let _ = a.done_writing()
+    a.mode = .Commands { at: 0u64 }
+    a.pane.over = NONE
+    a.field.set("")
+    a.focus = .Field
+}
+
+/// The field of the palette, which has the keys while it is open.
+pub fn commands_field_id() -> ui.Id { ui.Id.root().child("root").child("commands").child("field").child("in") }
+
+/// Somebody wrote in it, or took back what they wrote.
+pub fn App.commands_write(mut a: App, change: ui.FieldChange) {
+    let _ = a.field.apply_change(change)
+    a.mode = .Commands { at: 0u64 }
+}
+
+/// Everything that can be done now, the entries of the menus first.
+fn App.commands(a: App) -> Vec<Command> {
+    let out: Vec<Command> = []
+    for it in a.menu_items() {
+        if !it.on { continue }
+        out.push(Command { label: it.label.clone(), keys: it.keys.clone(), msg: .Run { act: it.act } })
+    }
+    out.push(Command { label: a.t.as_list.clone(), keys: "alt 1", msg: .ShowAs { grid: false } })
+    out.push(Command { label: a.t.as_grid.clone(), keys: "alt 2", msg: .ShowAs { grid: true } })
+    out.push(Command { label: a.t.chrome.panes.clone(), keys: "${a.t.key_ctrl} p", msg: .Split })
+    out.push(Command { label: a.t.chrome.panel.clone(), keys: "${a.t.key_ctrl} i", msg: .Panel })
+    for (by, label) in [(Column.Name, a.t.name.clone()), (Column.Size, a.t.size.clone()), (Column.Time, a.t.time.clone())] {
+        out.push(Command { label: fill(a.t.chrome.sort_by, [label.clone()]), keys: "", msg: .SortBy { by } })
+    }
+    if !a.in_bin() && !a.pane.hunt.on { out.push(Command { label: a.t.subfolders.clone(), keys: "${a.t.key_ctrl} f", msg: .Dig { on: true } }) }
+    if a.errands.len() > 0u64 { out.push(Command { label: a.t.stop.clone(), keys: "", msg: .StopJob { id: a.errands[0u64].id } }) }
+    if a.undos.len() > 0u64 { out.push(Command { label: a.t.undo.clone(), keys: "${a.t.key_ctrl} z", msg: .Undo }) }
+    out.push(Command { label: a.t.chrome.new_tab.clone(), keys: "${a.t.key_ctrl} t", msg: .NewTab })
+    out.push(Command { label: a.t.chrome.close_tab.clone(), keys: "${a.t.key_ctrl} w", msg: .CloseTab { ix: NONE } })
+    if a.pane.shut.len() > 0u64 { out.push(Command { label: a.t.chrome.reopen_tab.clone(), keys: "${a.t.key_ctrl} ${a.t.key_shift} t", msg: .ReopenTab }) }
+    out.push(Command { label: a.t.remote.connect.clone(), keys: "", msg: .Connect })
+    out.push(Command { label: a.t.settings.clone(), keys: "${a.t.key_ctrl} ,", msg: .Settings })
+    out.push(Command { label: a.t.keys_title.clone(), keys: "f1", msg: .Help })
+    // The places, the trash, and the disks.
+    let names = a.place_names()
+    for i in 0u64..a.places.len() {
+        out.push(Command { label: names[i].clone(), keys: "", msg: .Place { ix: i } })
+    }
+    out.push(Command { label: a.t.bin.clone(), keys: "", msg: .Place { ix: a.places.len() } })
+    for i in drive_order(a.drives) {
+        out.push(Command { label: a.drives[i].label(a.t), keys: "", msg: .Drive { ix: i } })
+    }
+    // The tabs of both panes.
+    let mine = a.tab_names(a.pane)
+    for i in 0u64..mine.len() { out.push(Command { label: mine[i].clone(), keys: "", msg: .ShowTab { ix: i } }) }
+    if a.other is .Some(p) {
+        let there = a.tab_names(p)
+        for i in 0u64..there.len() { out.push(Command { label: there[i].clone(), keys: "", msg: .At { right: !a.right, msg: .ShowTab { ix: i } } }) }
+    }
+    out
+}
+
+/// A text folded, with the mark that keeps an ñ after an n taken out, so that a word finds it
+/// whether the accents were typed or not.
+fn flat(text: [u8]) -> std.bytes.Bytes {
+    let folded = std.bytes.Bytes.new()
+    push_fold(mut folded, text)
+    let out = std.bytes.Bytes.new()
+    for b in folded.view_of() { if b != 0xFFu8 { out.push_byte(b) } }
+    out
+}
+
+/// Whether every word typed is in the name of the command, whatever its case or accents.
+fn fits(label: str, words: Words) -> bool {
+    let hay = flat(label)
+    let raw = hay.view_of()
+    for k in 0u64..words.ends.len() {
+        let from = if k == 0u64 { 0u64 } else { words.ends[k - 1u64].to_u64() }
+        let needle = flat(words.text.view_range(from, words.ends[k].to_u64()))
+        if needle.len() == 0u64 { continue }
+        if std.bytes.find(raw, 0u64, raw.len, needle.view_of()) == raw.len { return false }
+    }
+    true
+}
+
+/// The commands that what was typed leaves.
+pub fn App.commands_now(a: App) -> Vec<Command> {
+    let words = Words.of(a.field.value)
+    let all = a.commands()
+    if Words.is_empty(words) { return all }
+    let out: Vec<Command> = []
+    for c in move all { if fits(c.label, words) { out.push(move c) } }
+    out
+}
+
+/// Does the one that is marked, and closes the palette first.
+pub fn App.choose_command(mut a: App, ix: u64) {
+    let cmds = a.commands_now()
+    if ix >= cmds.len() { return }
+    let msg = cmds[ix].msg.clone()
+    a.mode = .Browse
+    a.focus = .List
+    a.take(msg)
+}
+
+/// A key of the palette.
+pub fn App.commands_key(mut a: App, key: ui.KeyIn, at: u64) {
+    let cmds = a.commands_now()
+    let n = cmds.len()
+    if n == 0u64 {
+        if key is .Escape || key is .Enter { a.cancel() }
+        return
+    }
+    let marks = std.num.min(at, n - 1u64)
+    match key {
+        .Escape => a.cancel()
+        .Enter | .Space => a.choose_command(marks)
+        .Down | .Tab => a.mode = .Commands { at: std.num.min(marks + 1u64, n - 1u64) }
+        .Up => a.mode = .Commands { at: marks.saturating_sub(1u64) }
+        .PageDown => a.mode = .Commands { at: std.num.min(marks + ROWS, n - 1u64) }
+        .PageUp => a.mode = .Commands { at: marks.saturating_sub(ROWS) }
+        .Home => a.mode = .Commands { at: 0u64 }
+        .End => a.mode = .Commands { at: n - 1u64 }
+        _ => ()
+    }
+}
+
+/// Which line of those that show is the first.
+fn first_shown(at: u64, n: u64) -> u64 { if at + 1u64 > ROWS { std.num.min(at + 1u64 - ROWS, n.saturating_sub(ROWS)) } else { 0u64 } }
+
+/// What is at `x`, `y` from the corner of the card, whose lines are `many` of them: the line, or
+/// `NONE` outside them.
+fn command_at(many: u64, w: f32, x: f32, y: f32) -> u64 {
+    if x < 0.0 || x >= w || y < COMMANDS_TOP { return NONE }
+    let line = ((y - COMMANDS_TOP) / COMMAND_H).to_u64()
+    if line < many { line } else { NONE }
+}
+
+pub fn commands_h(many: u64) -> f32 { COMMANDS_TOP + std.num.max(many, 1u64).to_f32() * COMMAND_H + 20.0 }
+
+priv fn palette(a: App, look: Look, at: u64, mut v: ui.View<Msg>) {
+    let cmds = a.commands_now()
+    let n = cmds.len()
+    let first = first_shown(at, n)
+    let shown = std.num.min(ROWS, n - std.num.min(first, n))
+    let w = std.num.min(COMMANDS_W, a.size.w - 40.0)
+    let h = commands_h(shown)
+    let x = ((a.size.w - w) / 2.0).round()
+    let y = ((a.size.h - h) / 2.0).round()
+    let marks = if n == 0u64 { NONE } else { std.num.min(at, n - 1u64) }
+    v.stack("commands", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        card(a, look, ui.Rect.new(x, y, w, h), mut v)
+        if n == 0u64 {
+            say(mut v, a.t.chrome.nothing_found, x + 22.0, y + COMMANDS_TOP + 4.0, w - 44.0, COMMAND_H - 1.0, look.dim, font(TEXT))
+        }
+        for k in 0u64..shown {
+            let i = first + k
+            let c = cmds[i]
+            let top = y + COMMANDS_TOP + k.to_f32() * COMMAND_H
+            if i == marks {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 8.0, top, w - 16.0, COMMAND_H - 2.0), fill: look.wash, radius: 3.0 })
+            }
+            let (label, wide) = fit_label(mut v, c.label, ((w - 160.0) / ADVANCE).to_u64(), font(TEXT))
+            say(mut v, label, x + 22.0, top, wide + 8.0, COMMAND_H - 1.0, if i == marks { look.text } else { look.soft }, font(TEXT))
+            if c.keys.len > 0u64 { say_right(mut v, c.keys, x + w - 20.0, top, COMMAND_H - 1.0, look.dim) }
+        }
+        // Last, since nothing is painted after what is inside.
+        v.col("field", ui.Box { pad: ui.Insets { left: x + 20.0, top: y + 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text_field("in", a.t.chrome.commands_hint, a.field, field_look(look, .Fixed { pt: w - 40.0 }, look.blood, a.field.value.len == 0u64, mut v), { move c => .CommandWrite { change: move c } })
+            v.on_input { move e => match e.kind {
+                .Key { key, .. } => match key {
+                    .Enter | .Down | .Up | .Escape | .PageUp | .PageDown => .Send(.Key { key, mods: e.mods }),
+                    _ => .Pass
+                }
+                _ => .Pass
+            } }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => {
+            let ix = command_at(shown, w, e.x - x, e.y - y)
+            if ix != NONE { .Send(.ChooseCommand { ix: first + ix }) } else { .Send(.Cancel) }
+        }
+        // The wheel goes through them, as the arrows do.
+        .Wheel { dy, .. } => .Send(.Key { key: if dy > 0.0 { .Down } else { .Up }, mods: e.mods }),
+        .Move => .Take
+        .Key { key, .. } => .Send(.Key { key, mods: e.mods })
+        _ => .Pass
+    } }
+}

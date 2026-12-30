@@ -94,8 +94,32 @@ pub fn App.preview(mut a: App) {
     a.focus = .Over
 }
 
-/// The entry the card is about, or `NONE`.
-fn App.viewed(a: App) -> u64 { if a.mode is .Preview { a.entry_at(a.pane.cursor) } else { NONE } }
+/// The entry the card or the panel is about, or `NONE`.
+fn App.viewed(a: App) -> u64 {
+    if a.mode is .Preview { a.entry_at(a.pane.cursor) }
+    else if a.panel_on() { a.entry_at(a.pane.cursor) }
+    else { NONE }
+}
+
+/// Whether the panel on the right is to show: it has been asked for, and there is room for the list
+/// as well, and for a pane of each when there are two.
+pub fn App.panel_on(a: App) -> bool {
+    if !a.panel { return false }
+    let room = a.size.w - a.side() - (if a.two() { 1.0 } else { 0.0 }) - a.panel_ask()
+    room >= (if a.two() { PANE_LEAST * 2.0 } else { LIST_LEAST })
+}
+
+/// How wide the panel may be asked for and still let the list show. Resizing it further would hide it.
+fn App.panel_most(a: App) -> f32 {
+    let room = a.size.w - a.side() - (if a.two() { 1.0 } else { 0.0 }) - (if a.two() { PANE_LEAST * 2.0 } else { LIST_LEAST })
+    std.num.min(std.num.max(room, PANEL_LEAST), PANEL_MOST)
+}
+
+/// How wide the panel was asked to be, as far as it may go.
+fn App.panel_ask(a: App) -> f32 { std.num.min(std.num.max(a.panel_size, PANEL_LEAST), a.panel_most()) }
+
+/// How wide the panel takes, or nothing when it does not show.
+fn App.panel_w(a: App) -> f32 { if a.panel_on() { a.panel_ask() } else { 0.0 } }
 
 /// The row the card goes to from this one, or `NONE` at the end.
 fn App.beside(a: App, up: bool) -> u64 {
@@ -207,8 +231,10 @@ pub fn App.look_closer(mut a: App) -> bool {
         a.lens.fresh = true
         dirty = true
     }
-    a.look_at(e, a.lens.page, true)
-    let made = a.lens.seen[a.lens.find(path, a.lens.page)].made
+    let readable = a.readable_now(e)
+    if readable { a.look_at(e, a.lens.page, true) }
+    let at = a.lens.find(path, a.lens.page)
+    let made = if at == NONE { 0u64 } else { a.lens.seen[at].made }
     // What there was stays until this one comes, so that nothing flashes, but not for long.
     if made != a.lens.shown && (made != 0u64 || a.now >= a.lens.came + SLOW_AFTER) {
         a.lens.shown = made
@@ -220,8 +246,29 @@ pub fn App.look_closer(mut a: App) -> bool {
     }
     if made != 0u64 { a.lens.fresh = false }
     a.lay_card()
-    a.look_around()
+    // The panel follows the cursor, and reads nothing but what is under it. What was seen and is not
+    // needed is let go of in both cases.
+    if a.mode is .Preview { a.look_around() } else { a.drop_seen(a.near_pages(a.slow_pages())) }
     dirty
+}
+
+/// Whether what the card or the panel is about can be read where it is. The panel reads nothing that
+/// is far away, nor anything in the trash.
+pub fn App.readable_now(a: App, e: u64) -> bool {
+    if a.mode is .Preview { return true }
+    if a.in_bin() || a.pane.page.list.guard.far { return false }
+    (a.pane.page.list.meta[e].flags & IS_FAR) == 0u8
+}
+
+/// The wheel over the panel: it turns the pages of a document, or scrolls what it has.
+pub fn App.panel_wheel(mut a: App, dy: f32, precise: bool) {
+    if a.sheets() > 1u64 {
+        a.turn_wheel(dy.to_f64(), precise)
+        return
+    }
+    a.lens.goal = if precise { (a.lens.reel + dy.to_f64()).round() } else { (a.lens.goal + dy.to_f64() * 4.0).round() }
+    if precise { a.lens.reel = a.lens.goal }
+    a.clamp_reel()
 }
 
 /// Plays the video in the card, or stops the one that is no longer wanted. The same file goes on
@@ -230,7 +277,8 @@ fn App.play_film(mut a: App) {
     let e = a.viewed()
     let i = a.lens.face()
     let film: Option<(std.path.OsPath, u64, u64, Meta)> = .None
-    if i != NONE && e != NONE && a.lens.seen[i].path == a.lens.at && (a.pane.page.list.meta[e].flags & IS_FAR) == 0u8 && !a.pane.page.list.guard.far {
+    // The panel shows the still, so that nothing moves by itself while the cursor goes down the list.
+    if a.mode is .Preview && i != NONE && e != NONE && a.lens.seen[i].path == a.lens.at && (a.pane.page.list.meta[e].flags & IS_FAR) == 0u8 && !a.pane.page.list.guard.far {
         match a.lens.seen[i].sight {
             .Picture { pic } => if pic.moves {
                 let (w, h) = frame_size(pic)
@@ -323,14 +371,29 @@ priv fn Seen.suits(s: Seen, room: (u64, u64)) -> bool {
 /// here if the user goes to them, and lets go of what was seen long ago.
 priv fn App.look_around(mut a: App) {
     if a.lens.seen[a.lens.find(a.lens.at, a.lens.page)].coming { return }
-    // The same that is not read ahead when the pointer rests on it.
-    let slow = a.pane.page.list.guard.far || a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())
+    let near = a.near_pages(a.slow_pages())
+    for k in 1u64..near.len() { a.look_at(near[k].0, near[k].1, false) }
+    a.drop_seen(near)
+}
+
+/// Whether each page takes long enough that reading ahead is not worth it.
+priv fn App.slow_pages(a: App) -> bool {
+    a.pane.page.list.guard.far || a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())
+}
+
+/// The pages that are near the one on screen: that one, the one after and the one before, and those
+/// of the entries beside it.
+priv fn App.near_pages(a: App, slow: bool) -> Vec<(u64, u64)> {
     let near: Vec<(u64, u64)> = [(a.viewed(), a.lens.page)]
     if a.lens.page + 1u64 < a.sheets() { near.push((a.viewed(), a.lens.page + 1u64)) }
     if a.lens.page > 0u64 { near.push((a.viewed(), a.lens.page - 1u64)) }
     for up in [false, true] { if a.beside(up) != NONE { near.push((a.entry_at(a.beside(up)), 0u64)) } }
     near.retain({ n => n.0 == a.viewed() && n.1 == a.lens.page || !slow && (a.pane.page.list.meta[n.0].flags & IS_FAR) == 0u8 })
-    for k in 1u64..near.len() { a.look_at(near[k].0, near[k].1, false) }
+    near
+}
+
+/// Lets go of what was seen and is not needed: what is on screen, and what is beside it.
+priv fn App.drop_seen(mut a: App, near: Vec<(u64, u64)>) {
     let held: u64 = 0u64
     let k = a.lens.seen.len()
     while k > 0u64 {
@@ -380,6 +443,8 @@ fn App.saw(mut a: App, quest: u64, move sight: Sight) {
 
 priv const CARD_TOP: f32 = 50.0
 priv const CARD_FOOT: f32 = 30.0
+/// How much the panel keeps under its glass for the details.
+priv const PANEL_FOOT: f32 = 108.0
 priv const CARD_PAD: f32 = 16.0
 /// How tall a row of a text is, and one of names.
 priv const LINE: f32 = 19.0
@@ -387,15 +452,36 @@ priv const SHELF: f32 = 26.0
 /// What is left above and below the rows.
 priv const MARGIN: f32 = 10.0
 
-/// Where the card is in the window.
+/// Where the card is in the window, or the panel when it is the one that shows.
 fn App.frame(a: App) -> ui.Rect {
-    let x = if a.size.w < 760.0 { 10.0 } else { 40.0 }
-    let y = if a.size.h < 560.0 { 10.0 } else { 28.0 }
-    ui.Rect.new(x, y, std.num.max(a.size.w - x * 2.0, 1.0), std.num.max(a.size.h - y * 2.0, 1.0))
+    if a.panel_on() && !(a.mode is .Preview) { return a.panel_rect() }
+    a.card_rect()
 }
 
-/// How tall the glass is, between the top of the card and its foot.
-fn App.glass_h(a: App) -> f32 { std.num.max(a.frame().h - CARD_TOP - CARD_FOOT, 1.0) }
+/// Where the panel is in the window, from the top bar, or from the top of the window with two panes,
+/// down to the foot.
+pub fn App.panel_rect(a: App) -> ui.Rect {
+    let top = if a.two() { 0.0 } else { BAR }
+    ui.Rect.new(a.size.w - a.panel_w(), top, a.panel_w(), std.num.max(a.size.h - top - FOOT, 1.0))
+}
+
+/// Where the card is in the window. The panel keeps its room when it shows beside it.
+fn App.card_rect(a: App) -> ui.Rect {
+    let room = a.size.w - a.panel_w()
+    let x = if room < 760.0 { 10.0 } else { 40.0 }
+    let y = if a.size.h < 560.0 { 10.0 } else { 28.0 }
+    ui.Rect.new(x, y, std.num.max(room - x * 2.0, 1.0), std.num.max(a.size.h - y * 2.0, 1.0))
+}
+
+/// How tall the glass of the panel is, above the details it keeps under it.
+fn App.panel_glass_h(a: App) -> f32 { std.num.max(a.panel_rect().h - CARD_TOP - PANEL_FOOT, 1.0) }
+
+/// How tall the glass is, between the top of the card and its foot, or what the panel keeps for the
+/// details under its own.
+fn App.glass_h(a: App) -> f32 {
+    if a.panel_on() && !(a.mode is .Preview) { return std.num.max(a.panel_rect().h - CARD_TOP - PANEL_FOOT, 1.0) }
+    std.num.max(a.frame().h - CARD_TOP - CARD_FOOT, 1.0)
+}
 
 /// The room there is for a picture, in dots of the screen.
 fn App.room(a: App) -> (u64, u64) {
@@ -461,7 +547,16 @@ fn lasting(secs: u64) -> str {
 }
 
 /// What the card says of what is in it, beside its name.
-fn App.about(a: App, e: u64) -> str {
+fn App.about(a: App, e: u64) -> str { "${a.facts(e)}${a.touched(e)}" }
+
+/// When it was changed, if that is known.
+fn App.touched(a: App, e: u64) -> str {
+    let m = a.pane.page.list.meta[e]
+    if m.known && m.mtime != 0 { a.t.date_text(m.mtime, a.wall, a.zone) } else { "" }
+}
+
+/// The rest of what is known of it, with room after each thing.
+fn App.facts(a: App, e: u64) -> str {
     let out = ""
     let i = a.lens.face()
     // Another one may still be in it.
@@ -480,7 +575,6 @@ fn App.about(a: App, e: u64) -> str {
     }
     let m = a.pane.page.list.meta[e]
     if m.known && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { out.push("${a.t.size_text(m.size)}   ") }
-    if m.known && m.mtime != 0 { out.push(a.t.date_text(m.mtime, a.wall, a.zone)) }
     out
 }
 
@@ -673,4 +767,108 @@ priv fn shelves(a: App, look: Look, list: Listing, packed: bool, w: f32, h: f32,
         } else { say(mut v, text, 48.0, y, wide + 8.0, SHELF, if (m.flags & IS_HIDDEN) != 0u8 { look.dim } else { look.text }, font(TEXT)) }
         if m.known && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { say_right(mut v, a.t.size_text(m.size), w - 24.0, y, SHELF, look.dim) }
     }
+}
+
+// The panel on the right
+
+/// What the panel keeps under its glass: how many lines of details it says.
+priv const PANEL_LINES: f32 = 3.0
+
+/// The panel on the right: what is under the cursor, its picture, and what is known of it. It takes
+/// no keys: the list keeps them.
+priv fn panel(a: App, look: Look, mut v: ui.View<Msg>) {
+    let at = a.panel_rect()
+    let w = at.w
+    let h = at.h
+    let e = a.entry_at(a.pane.cursor)
+    let readable = e == NONE || a.readable_now(e)
+    v.col("panel", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        block(mut v, 0.0, 0.0, 1.0, h, look.line)
+        // What it is about, on top.
+        let here = if a.pane.trip is .Some(t) { t.path.clone() } else { a.pane.page.path.clone() }
+        let raw: [u8] = if e == NONE { leaf(here) } else { last_part(a.pane.page.list.name(e)) }
+        let title = if e == NONE { a.folder_name(here.clone()) } else { line_of(raw) }
+        let flags = if e == NONE { 0u8 } else { a.pane.page.list.meta[e].flags }
+        say(mut v, file_icon(raw, flags), 18.0, 14.0, 22.0, 22.0, look.bright, font_icon(22.0))
+        let (name, wide) = fit_label(mut v, title, ((w - 68.0) / ADVANCE).to_u64(), font_bold(TEXT))
+        say(mut v, name, 50.0, 10.0, wide + 8.0, 29.0, look.text, font_bold(TEXT))
+        block(mut v, 1.0, CARD_TOP - 1.0, w - 1.0, 1.0, look.line)
+        // While the card shows the picture, the panel says only what is known of it.
+        if a.mode is .Preview {
+            panel_details(a, look, e, w, CARD_TOP + 1.0, mut v)
+        } else {
+            let glass = a.panel_glass_h()
+            // Before the glass, since nothing is painted after what is inside.
+            panel_details(a, look, e, w, CARD_TOP + glass + 1.0, mut v)
+            let i = a.lens.face()
+            let mine = i != NONE
+            v.col("glass", ui.Box { pad: ui.Insets { left: 1.0, top: CARD_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.stack("clip", fixed(w - 1.0, glass, v.style(ui.Style { clip_children: true }))) { mut v =>
+                    // What was there stays while the next one comes, as in the card.
+                    if e == NONE { void(look, a.summary(), "", w - 1.0, glass, mut v) }
+                    else if !readable { void(look, a.t.no_preview, "", w - 1.0, glass, mut v) }
+                    else if mine { panel_glass(a, look, i, w - 1.0, glass, mut v) }
+                    if mine && a.reel_thumb() is .Some(t) {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 11.0, t.y + 2.0, 5.0, t.h - 4.0), fill: look.edge, radius: 2.5 })
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, precise, .. } => .Send(.PanelWheel { dy, precise })
+        _ => .Pass
+    } }
+}
+
+/// What is known of it, under its picture: the details, one a line.
+priv fn panel_details(a: App, look: Look, e: u64, w: f32, top: f32, mut v: ui.View<Msg>) {
+    block(mut v, 1.0, top, w - 1.0, 1.0, look.line)
+    let lines = a.panel_lines(e)
+    let y = top + 10.0
+    for k in 0u64..PANEL_LINES.to_u64() {
+        if k >= lines.len() { break }
+        let (text, dim) = lines[k]
+        let face = font(SMALL)
+        let (shown, _) = fit_label(mut v, text, ((w - 36.0) / ADVANCE_SMALL).to_u64(), face)
+        say(mut v, shown, 18.0, y + k.to_f32() * (LINE + 2.0), w - 36.0, LINE, if dim { look.dim } else { look.soft }, face)
+    }
+}
+
+/// What Quick Look shows of something, in the room of the panel.
+priv fn panel_glass(a: App, look: Look, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    match a.lens.seen[i].sight {
+        .Coming => ()
+        .Picture { pic } => {
+            if a.lens.canvas.is_none() {
+                void(look, a.t.no_preview, "", w, h, mut v)
+                return
+            }
+            let (dots_w, dots_h) = pic.size_in(a.room())
+            let size = ui.Size { w: dots_w.to_f32() / a.lens.density, h: dots_h.to_f32() / a.lens.density }
+            let x = on_dot((w - size.w) / 2.0, a.lens.density)
+            let y = on_dot((h - size.h) / 2.0, a.lens.density)
+            v.col("wall", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => v.image("picture", size, a.lens.canvas) }
+        }
+        .Script { text } => { if text.len() == 0u64 { void(look, a.t.empty_file, "", w, h, mut v) } else { page_of_text(a, look, text, w, h, mut v) } }
+        .Inside { list, packed, .. } => {
+            if a.lens.order.len() > 0u64 { shelves(a, look, list, packed, w, h, mut v) }
+            else { void(look, if list.len() == 0u64 { a.t.empty } else { a.t.all_hidden }, "", w, h, mut v) }
+        }
+        .Nothing { code } => void(look, a.t.no_preview, if code == 0 { "" } else if code == std.os.EFBIG { a.t.too_large.clone() } else { a.t.reason(code) }, w, h, mut v)
+    }
+}
+
+/// What the panel says under it: what `about` knows, and the folder it is in.
+pub fn App.panel_lines(a: App, e: u64) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    if e == NONE {
+        out.push((a.summary(), false))
+        return out
+    }
+    // The date goes apart, since a narrow panel has no room for all of it in a line.
+    for text in [a.facts(e), a.touched(e)] { if text.len > 0u64 { out.push((text.clone(), false)) } }
+    let folder = parent_of(a.pane.page.entry(e))
+    out.push((fill(a.t.chrome.in_folder, [a.folder_name(folder)]), true))
+    out
 }

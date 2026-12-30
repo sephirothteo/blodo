@@ -222,7 +222,7 @@ test "no more are wanted than there is room for in the graphics card" {
     a.take(.Split)
     a.prints = Prints {}
     a.want_prints()
-    let there = if a.other is .Some(p) { a.sight_of(p).0 } else { 0u64 }
+    let there = if a.other is .Some(p) { a.sight_of(p, !a.right).0 } else { 0u64 }
     assert a.prints.due.len() == WANTED_MOST && there > 0u64
     assert shown_name(leaf(a.prints.due[0u64].path)) == "f0.png"
     assert shown_name(leaf(a.prints.due[WANTED_MOST / 2u64].path)) == "f$there.png"

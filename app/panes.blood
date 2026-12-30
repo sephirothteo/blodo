@@ -87,6 +87,7 @@ fn App.close_other(mut a: App) {
     a.shut_tab(gone.tabs[gone.tab].clone())
     a.keep(place)
     a.drag = .None
+    a.give_up()
     a.focus = .List
     a.retire(gone.watch)
 }
@@ -97,7 +98,9 @@ pub fn App.cross(mut a: App) -> bool {
     if !a.two() { return false }
     let naming = a.done_writing()
     a.drag = .None
+    a.give_up()
     a.tap = NONE
+    a.tap_path = std.path.OsPath.new()
     a.pane.over = NONE
     // Who has left does not want to write the name of what was being made.
     a.pane.rename_next = false
@@ -119,6 +122,15 @@ fn App.take_at(mut a: App, right: bool, move msg: Msg) {
             let stance = a.lean_over()
             a.take(move msg)
             a.sit_back(move stance)
+        }
+        // Writing in its filter stays in it: only the pane changes, and no name is taken. A name
+        // being written is finished in its own pane first, or it would rename here.
+        .Query { change } => {
+            let _ = a.done_writing()
+            a.trade()
+            a.drag = .None
+            a.tap = NONE
+            a.take(.Query { change: change.clone() })
         }
         // The focus left while the button was held.
         .DragTo { .. } | .Release { .. } => ()
@@ -154,14 +166,23 @@ fn App.send_over(mut a: App, copy: bool) {
 
 // Where they are
 
-/// How wide the list of each is. Between the two there is a line.
-pub fn App.list_w(a: App) -> f32 {
-    let w = a.size.w - a.side()
-    if a.two() { ((w - 1.0) / 2.0).floor() } else { w }
+/// How wide the list of one pane is. Between the two there is a line, and on the right the panel.
+pub fn App.pane_w(a: App, right: bool) -> f32 {
+    let room = a.size.w - a.side() - a.panel_w()
+    if !a.two() { return std.num.max(room, 1.0) }
+    let span = std.num.max(room - 1.0, 2.0)
+    let least = std.num.min(PANE_LEAST, (span / 2.0).floor())
+    let left = std.num.min(std.num.max((span * a.split).round(), least), span - least)
+    if right { span - left } else { left }
 }
 
+/// How wide the list of the pane with the focus is.
+pub fn App.list_w(a: App) -> f32 { a.pane_w(a.right) }
+
 /// Where the one on some side starts in the window.
-fn App.pane_x(a: App, right: bool) -> f32 { if right { a.size.w - a.list_w() } else { a.side() } }
+fn App.pane_x(a: App, right: bool) -> f32 {
+    if right { a.size.w - a.panel_w() - a.pane_w(true) } else { a.side() }
+}
 
 /// Where the list with the focus starts in the window.
 pub fn App.list_x(a: App) -> f32 { a.pane_x(a.right) }
@@ -172,17 +193,20 @@ priv fn halves(a: App, look: Look, mut v: ui.View<Msg>) {
         v.col("main", ui.Box { h: .Fill }) { mut v => half(a, a.pane, false, look, mut v) }
         return
     }
-    let w = a.list_w()
+    let w = a.pane_w(false)
     let rest = a.look().at_rest()
     v.col("main", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v => half(a, if a.right { there } else { a.pane }, false, if a.right { rest } else { look }, mut v) }
-    let line = a.pane_x(true) - a.side() - w
+    let line = std.num.max(a.size.w - a.side() - a.panel_w() - w - a.pane_w(true), 1.0)
     v.stack("line", ui.Box { w: .Fixed { pt: line }, h: .Fill }) { mut v => block(mut v, 0.0, 0.0, line, a.size.h, look.line) }
-    v.col("beside", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v => half(a, if a.right { a.pane } else { there }, true, if a.right { look } else { rest }, mut v) }
+    v.col("beside", ui.Box { w: .Fixed { pt: a.pane_w(true) }, h: .Fill }) { mut v => half(a, if a.right { a.pane } else { there }, true, if a.right { look } else { rest }, mut v) }
 }
 
-/// The pane on one side: its tabs, the names of the columns and the list.
+/// The pane on one side: its tabs, its own bar when there are two, the names of the columns and the
+/// list.
 priv fn half(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
     if a.strip() > 0.0 { tab_strip(a, p, right, look, mut v) }
+    // With one pane the bar is the one across the window, over both.
+    if a.two() { bar(a, p, right, look, mut v) }
     heads(a, p, right, look, mut v)
     v.stack("clip", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => list(a, p, right, look, mut v) }
 }

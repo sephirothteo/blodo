@@ -290,12 +290,12 @@ test "the card goes as far as its end and no further" {
     // By its thumb, to the end and back.
     let .Some(t) = a.reel_thumb() else { assert false; return }
     a.press(0.0, t.y + 3.0, .Left, 1u32, PLAIN_KEYS)
-    a.drag_to(0.0, 9_999.0)
+    a.drag_to(0.0, 9_999.0, ui.Mods {})
     assert a.lens.reel == end
-    a.drag_to(0.0, -9_999.0)
+    a.drag_to(0.0, -9_999.0, ui.Mods {})
     assert a.lens.reel == 0.0
-    a.release(false)
-    a.drag_to(0.0, 300.0)
+    a.release(false, ui.Mods {})
+    a.drag_to(0.0, 300.0, ui.Mods {})
     assert a.lens.reel == 0.0
     // Another one starts at its beginning, and what fits does not move.
     a.key(.End, PLAIN_KEYS)
@@ -373,6 +373,22 @@ test "not everything that was seen is kept" {
         b.key(.Down, PLAIN_KEYS)
     }
     assert b.lens.seen.len() >= 5u64
+}
+
+test "the panel lets go of what it showed too, though it does not read ahead" {
+    let a = opened(Vec.from_fn<str>(40u64, { i => "f$i.png" }))
+    a.take(.Panel)
+    let _ = wishes(mut a)
+    for i in 0u64..40u64 {
+        a.pick_only(i)
+        let _ = turn_over(mut a)
+        let name = "f$i.png"
+        let k = a.lens.find(a.pane.page.path.join(name), 0u64)
+        if k != NONE && a.lens.seen[k].coming {
+            let _ = show(mut a, name, .Picture { pic: Picture { image: image.Image { w: 3_840u32, h: 2_160u32, pixels: Vec.filled<u8>(3_840u64 * 2_160u64 * 4u64, 0u8) }, w: 3_840u64, h: 2_160u64 } })
+        }
+        assert a.lens.seen.len() <= 5u64
+    }
 }
 
 test "with a filter the space bar is one more letter" {
@@ -550,6 +566,143 @@ test "the card says which page it is, or how long it lasts" {
     assert std.text.starts_with(b.about(1u64), "1:02:45 ")
 }
 
+test "the panel follows the cursor, and reads nothing while it is closed" {
+    // A folder lists its subfolders first, so the rows are b, a.txt, c.txt.
+    let a = opened(["a.txt", "b/", "c.txt"])
+    // Closed, nothing is read because of it.
+    a.pick_only(1u64)
+    assert !a.panel_on() && !a.look_closer()
+    assert wishes(mut a) == ""
+    // Open, it reads what is under the cursor, and goes on following it.
+    a.take(.Panel)
+    assert a.panel && a.panel_on()
+    assert wishes(mut a) == "ajusta panel = yes"
+    assert a.look_closer()
+    assert wishes(mut a) == "mira /casa/a.txt"
+    a.pick_only(2u64)
+    assert a.look_closer()
+    assert wishes(mut a) == "mira /casa/c.txt"
+    // What it shows is what Quick Look shows of it.
+    assert show(mut a, "c.txt", long_text(4u64))
+    assert a.lens.face() != NONE
+    // With nothing under the cursor it says where it is, and reads nothing.
+    a.pick_none()
+    a.pane.cursor = NONE
+    assert !a.look_closer()
+    assert wishes(mut a) == ""
+    // The list keeps the keys.
+    assert a.focus is .Keep
+}
+
+test "the panel reads nothing far away, nor in the trash, and hides where it does not fit" {
+    let a = opened(["aqui.txt", "lejos.txt", "otra.txt"])
+    a.take(.Panel)
+    let _ = wishes(mut a)
+    a.pick_only(1u64)
+    a.pane.page.list.meta[1u64].flags = a.pane.page.list.meta[1u64].flags | IS_FAR
+    assert a.look_closer()
+    assert wishes(mut a) == ""
+    // Only the big card reads in the trash.
+    a.pane.page.path = std.path.OsPath.new()
+    assert !a.readable_now(1u64)
+    // No room for 320 of list beside it: it goes away until there is.
+    let b = opened(["aqui.txt", "lejos.txt", "otra.txt"])
+    b.take(.Panel)
+    let _ = wishes(mut b)
+    b.pick_only(0u64)
+    assert b.panel_on()
+    let _ = b.resize(ui.Size { w: 500.0, h: 700.0 })
+    assert !b.panel_on() && !b.look_closer()
+    assert wishes(mut b) == ""
+    let _ = b.resize(ui.Size { w: 1_180.0, h: 700.0 })
+    assert b.panel_on()
+    // With two panes each keeps 238, and the panel needs them both.
+    b.take(.Split)
+    let _ = b.resize(ui.Size { w: 900.0, h: 700.0 })
+    assert b.two() && !b.panel_on()
+    let _ = b.resize(ui.Size { w: 1_240.0, h: 700.0 })
+    assert b.panel_on()
+}
+
+test "the panel and the card each get a picture of their own size" {
+    let a = opened(["a.png"])
+    a.take(.Panel)
+    a.pick_only(0u64)
+    let _ = wishes(mut a)
+    assert a.look_closer()
+    assert wishes(mut a) == "mira /casa/a.png"
+    let panel_room = a.room()
+    assert show(mut a, "a.png", picture_for(a, 2_000u64, 1_500u64))
+    assert in_card(a) != ""
+    // The card asks for one of its own size.
+    a.key(.Space, PLAIN_KEYS)
+    assert a.mode is .Preview
+    let _ = a.look_closer()
+    assert wishes(mut a) == "mira /casa/a.png"
+    assert a.room() != panel_room
+    // With the card answered, closing it asks again for the room of the panel.
+    assert show(mut a, "a.png", picture_for(a, 2_000u64, 1_500u64))
+    a.key(.Space, PLAIN_KEYS)
+    assert a.mode is .Browse
+    let _ = a.look_closer()
+    assert wishes(mut a) == "mira /casa/a.png"
+    assert a.room() == panel_room
+}
+
+test "the panel keeps what it had while the next one comes, and its details come before it" {
+    let a = opened(["a.txt", "b.txt"])
+    a.take(.Panel)
+    let _ = wishes(mut a)
+    a.pick_only(0u64)
+    assert a.look_closer()
+    assert wishes(mut a) == "mira /casa/a.txt"
+    assert a.lens.face() == NONE
+    // The size and the folder are there before anything was read.
+    let lines = a.panel_lines(a.entry_at(a.pane.cursor))
+    assert lines.len() == 2u64
+    assert lines[0u64].0.contains("B")
+    assert lines[1u64].0 == "en inicio"
+    assert show(mut a, "a.txt", long_text(2u64))
+    let old = a.lens.shown
+    assert a.lens.face() != NONE
+    // Another one is asked for, and what was there stays until it comes.
+    a.pick_only(1u64)
+    assert a.look_closer()
+    assert wishes(mut a) == "mira /casa/b.txt"
+    assert a.lens.shown == old
+    // After a while without an answer, the glass is empty again.
+    a.now += SLOW_AFTER
+    assert a.look_closer()
+    assert a.lens.face() == NONE
+    assert show(mut a, "b.txt", long_text(3u64))
+    assert a.lens.face() != NONE
+    assert a.panel_lines(1u64)[1u64].0 == "en inicio"
+}
+
+test "the panel says what is known of a picture, and stands beside the card" {
+    let b = opened(["a.png"])
+    b.take(.Panel)
+    b.pick_only(0u64)
+    let _ = wishes(mut b)
+    assert b.look_closer()
+    assert show(mut b, "a.png", picture_for(b, 2_000u64, 1_500u64))
+    let lines = b.panel_lines(0u64)
+    assert lines[0u64].0.contains("2000 × 1500") && lines[0u64].0.contains("B")
+    assert lines[lines.len() - 1u64].0 == "en inicio"
+    // From the bar to the foot, and lower when there is one pane.
+    let _ = b.resize(ui.Size { w: 1_180.0, h: 760.0 })
+    assert b.panel_rect().y == BAR && b.panel_rect().y + b.panel_rect().h + FOOT == b.size.h
+    b.take(.Split)
+    let _ = b.resize(ui.Size { w: 1_240.0, h: 760.0 })
+    assert b.panel_on() && b.panel_rect().y == 0.0
+    assert b.panel_rect().y + b.panel_rect().h + FOOT == b.size.h
+    // With the card open the panel still shows, and the card keeps clear of it.
+    let _ = b.cross()
+    b.key(.Space, PLAIN_KEYS)
+    assert b.mode is .Preview && b.panel_on()
+    assert b.frame().x + b.frame().w <= b.panel_rect().x
+}
+
 test "a video plays once, and goes on while the window is another size" {
     let a = looking(["a.mp4", "b.png", "c.flac"])
     let _ = show(mut a, "a.mp4", film_for(a, 1_920u64, 1_080u64))
@@ -579,6 +732,27 @@ test "a video plays once, and goes on while the window is another size" {
     let _ = wishes(mut a)
     let _ = show(mut a, "c.flac", picture_for(a, 128u64, 32u64))
     assert a.lens.film == 0u64 && !std.text.contains(wishes(mut a), "reproduc")
+}
+
+test "a video plays in the card, and is a still in the panel" {
+    let a = opened(["a.mp4"])
+    a.take(.Panel)
+    a.pick_only(0u64)
+    let _ = turn_over(mut a)
+    let _ = wishes(mut a)
+    let _ = show(mut a, "a.mp4", film_for(a, 640u64, 360u64))
+    assert a.lens.face() != NONE && a.lens.film == 0u64
+    assert !std.text.contains(wishes(mut a), "reproduc")
+    a.key(.Space, PLAIN_KEYS)
+    let _ = turn_over(mut a)
+    let _ = show(mut a, "a.mp4", film_for(a, 640u64, 360u64))
+    assert a.lens.film != 0u64
+    let _ = wishes(mut a)
+    // Closing the card leaves the still, not the film.
+    a.key(.Space, PLAIN_KEYS)
+    let _ = turn_over(mut a)
+    assert a.panel_on() && a.lens.film == 0u64
+    assert std.text.contains(wishes(mut a), "para")
 }
 
 test "each film plays under a number of its own" {

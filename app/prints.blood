@@ -209,10 +209,10 @@ priv fn App.print_spots(a: App) -> Vec<PrintSpot> {
     let n = a.prints.made.len()
     let spots: Vec<PrintSpot> = Vec.with_capacity(n)
     if n == 0u64 { return spots }
-    let sight1 = a.sight_of(a.pane)
+    let sight1 = a.sight_of(a.pane, a.right)
     let rows1: Vec<u32> = []
     let has1 = a.pane.opened && a.pane.page.roots.len() == 1u64
-    let sight2 = match a.other { .Some(o) => a.sight_of(o), .None => (0u64, 0u64) }
+    let sight2 = match a.other { .Some(o) => a.sight_of(o, !a.right), .None => (0u64, 0u64) }
     let rows2: Vec<u32> = []
     let has2 = match a.other { .Some(o) => o.opened && o.page.roots.len() == 1u64, .None => false }
     let vals = a.prints.made.values_view()

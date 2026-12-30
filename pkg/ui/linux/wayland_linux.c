@@ -71,6 +71,9 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
 #define WL_CLIP_PEND_TTL_NS           1000000000uLL
 #define WL_CLIP_MIME_CAP         128u
 #define WL_CLIP_PENDING_CAP      8u
+#define WL_CLIP_SELF_CAP         96u
+
+// What a drag is doing and its actions are in shell_linux.h, which both backends read.
 
 typedef struct WlClipOffer {
     struct wl_data_offer *offer;
@@ -95,6 +98,31 @@ typedef struct WlClipState {
     int                            sel_rank;
     uint8_t                        sel_files;
     struct wl_data_offer          *dnd_offer;
+    // The drag over this window: what the offer is and where it is.
+    uint32_t                       dnd_serial;        // the serial of its enter
+    uint8_t                        dnd_phase;         // DND_NONE, DND_OVER or DND_DROPPED
+    uint8_t                        dnd_files;         // see files_bit
+    uint8_t                        dnd_own;           // this window's own drag, coming back
+    uint8_t                        dnd_accepted;      // a format was accepted at the enter serial
+    uint8_t                        dnd_said;          // something was told about it already
+    uint8_t                        dnd_ok;
+    uint8_t                        dnd_copy;
+    uint8_t                        dnd_fresh;         // the app has not seen this offer yet
+    uint8_t                       *dnd_uris;          // its text/uri-list, read once at the enter
+    size_t                         dnd_uris_len;
+    uint32_t                       dnd_action;        // what the compositor chose
+    uint32_t                       dnd_source_actions; // what the source allows
+    uint32_t                       dnd_pref;          // what was asked of it
+    wl_fixed_t                     dnd_x, dnd_y;
+    // This window's own drag out to other programs, apart from the clipboard's source.
+    struct wl_data_source         *dsrc;
+    uint8_t                       *dlist;
+    size_t                         dlist_len;
+    uint8_t                       *dplain;
+    size_t                         dplain_len;
+    uint64_t                       dtoken;            // marks its offer to this same window
+    uint8_t                        dstate;            // 0 none, 1 out, 2 finished, 3 cancelled
+    uint8_t                        dtaken;            // the pointer left for it: the compositor has the drag
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
@@ -139,12 +167,46 @@ static void wl_clip_clear_pend(WlClipState *cs) {
     cs->pend_ns = 0uLL;
 }
 
+// The drag over the window is done: the offer, the list read from it, and what was said about it.
+static void dnd_clear_target(WlClipState *cs) {
+    if (cs->dnd_offer) { wl_data_offer_destroy(cs->dnd_offer); cs->dnd_offer = NULL; }
+    free(cs->dnd_uris);
+    cs->dnd_uris = NULL;
+    cs->dnd_uris_len = 0u;
+    cs->dnd_serial = 0u;
+    cs->dnd_phase = DND_NONE;
+    cs->dnd_files = 0u;
+    cs->dnd_own = 0u;
+    cs->dnd_accepted = 0u;
+    cs->dnd_said = 0u;
+    cs->dnd_ok = 0u;
+    cs->dnd_copy = 0u;
+    cs->dnd_fresh = 0u;
+    cs->dnd_action = 0u;
+    cs->dnd_source_actions = 0u;
+    cs->dnd_pref = 0u;
+    cs->dnd_x = 0;
+    cs->dnd_y = 0;
+}
+
+// The data of this window's own drag, which only its source keeps alive.
+static void dnd_source_forget(WlClipState *cs) {
+    free(cs->dlist);
+    cs->dlist = NULL;
+    cs->dlist_len = 0u;
+    free(cs->dplain);
+    cs->dplain = NULL;
+    cs->dplain_len = 0u;
+    cs->dtoken = 0uLL;
+}
+
 static void wl_clip_destroy_slot(WlClipState *cs) {
     // Destroy proxies attached to src_queue before destroying the queue itself.
     if (cs->src) { files_forget(cs->src); wl_data_source_destroy(cs->src); cs->src = NULL; }
+    if (cs->dsrc) { dnd_source_forget(cs); wl_data_source_destroy(cs->dsrc); cs->dsrc = NULL; }
     if (cs->src_queue) { wl_event_queue_destroy(cs->src_queue); cs->src_queue = NULL; }
     if (cs->sel_offer) { wl_data_offer_destroy(cs->sel_offer); cs->sel_offer = NULL; }
-    if (cs->dnd_offer) { wl_data_offer_destroy(cs->dnd_offer); cs->dnd_offer = NULL; }
+    dnd_clear_target(cs);
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer) {
             wl_data_offer_destroy(cs->pending_offers[i].offer);
@@ -219,7 +281,6 @@ static uint64_t wl_clip_copy_out(const uint8_t *src, size_t slen, uint8_t *out, 
 }
 
 #define WL_CLIP_SELF_PREFIX "application/x-blood-ui-clip-"
-#define WL_CLIP_SELF_CAP    96u
 
 static uint64_t wl_clip_process_nonce(void) {
     pthread_mutex_lock(&g_wl_clip_mu);
@@ -373,8 +434,16 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
         else wl_clip_record_mime(cs->sel_mime, WL_CLIP_MIME_CAP, &cs->sel_rank, mime);
     }
 }
-static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
-static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) {
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || cs->dnd_offer != o) return;
+    cs->dnd_source_actions = a;
+}
+static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || cs->dnd_offer != o) return;
+    cs->dnd_action = a;
+}
 static const struct wl_data_offer_listener wl_clip_offer_l = {
     .offer = wl_clip_offer_ev,
     .source_actions = wl_clip_offer_src_actions,
@@ -417,29 +486,65 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
 }
 
 static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
-    (void)dev; (void)sf; (void)x; (void)y;
+    (void)dev; (void)sf;
     WlClipState *cs = (WlClipState *)d;
     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
-    if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
+    dnd_clear_target(cs);
+    if (!id) return;
     cs->dnd_offer = id;
-    if (id) {
-        (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL, NULL);
-        wl_data_offer_accept(id, ser, NULL);
+    cs->dnd_serial = ser;
+    cs->dnd_x = x;
+    cs->dnd_y = y;
+    cs->dnd_phase = DND_OVER;
+    cs->dnd_fresh = 1u;
+    char mime[WL_CLIP_MIME_CAP] = { 0 };
+    int rank = 0;
+    uint64_t tok = 0uLL;
+    uint8_t files = 0u;
+    (void)wl_clip_take_pending(cs, id, mime, &rank, &tok, &files);
+    cs->dnd_files = files;
+    // This window's own drag coming back, which is not read from the pipe.
+    cs->dnd_own = (tok != 0uLL && tok == cs->dtoken && cs->dstate == 1u) ? 1u : 0u;
+    // Files of another program are only known by reading them, which is done once here, as the
+    // clipboard does. A file manager that does not answer in half a second leaves no target.
+    if ((files & 1u) != 0u && !cs->dnd_own && cs->owner_dpy) {
+        uint8_t *buf = malloc(WL_CLIP_MAX);
+        if (buf) {
+            size_t got = files_receive(cs->owner_dpy, id, FILES_LIST, buf, WL_CLIP_MAX);
+            if (got > 0u) {
+                cs->dnd_uris = buf;
+                cs->dnd_uris_len = got;
+            } else {
+                free(buf);
+            }
+        }
     }
+    // Nothing is accepted until the app says where it would go.
+    wl_data_offer_accept(id, ser, NULL);
 }
 
 static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
     (void)dev;
     WlClipState *cs = (WlClipState *)d;
-    if (cs && cs->dnd_offer) {
-        wl_data_offer_destroy(cs->dnd_offer);
-        cs->dnd_offer = NULL;
-    }
+    if (!cs) return;
+    // A drop is followed by a leave: the offer is kept until the app has taken it.
+    if (cs->dnd_phase == DND_DROPPED) return;
+    dnd_clear_target(cs);
 }
 static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
-    (void)d; (void)dev; (void)tm; (void)x; (void)y;
+    (void)dev; (void)tm;
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || !cs->dnd_offer) return;
+    // Only the latest matters: the app reads it once per turn.
+    cs->dnd_x = x;
+    cs->dnd_y = y;
 }
-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
+    (void)dev;
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || !cs->dnd_offer) return;
+    cs->dnd_phase = DND_DROPPED;
+}
 
 static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
     (void)dev;
@@ -875,6 +980,8 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
     (void)p; (void)ser;
     LinuxShell *s = d;
     if (sf && sf != s->wl_surf) return;
+    WlClipState *cs = wl_clip_find(s);
+    if (cs) cs->dtaken = 1u;
     pointer_left(s);
 }
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
@@ -897,7 +1004,11 @@ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        wl_clip_set_serial(s, ser);
+        // A drag starts with the serial of the press that is still held.
+        s->ptr_press_serial = ser;
+    }
     uint32_t btn = 0u;
     bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
     if (wayland_button_code(button, &btn)) {
@@ -1314,6 +1425,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     WaylandRegistry *state = d;
     LinuxShell *s = state->shell;
     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+    // GNOME and KDE by what only they have: wlroots also announces some `org_kde_` names.
+    if (strcmp(iface, "gtk_shell1") == 0 || strcmp(iface, "org_kde_kwin_server_decoration_palette_manager") == 0) s->drag_mods = true;
     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
@@ -1340,7 +1453,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         WlClipState *cs = wl_clip_find(s);
         if (cs && !cs->mgr) {
-            uint32_t bind_ver = ver < 2u ? ver : 2u;
+            // Version 3 is what gives a drag its actions, its finish and its chosen action.
+            uint32_t bind_ver = ver < 3u ? ver : 3u;
             cs->mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface, bind_ver);
             if (cs->mgr) {
                 cs->mgr_ver = bind_ver;
@@ -1946,6 +2060,74 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
     return 1uLL;
 }
 
+// The source of this window's own drag. Its data only lives as long as the source: it is freed
+// here, when the compositor says the drag is over, and with the window.
+static void wl_dnd_ds_target(void *d, struct wl_data_source *src, const char *mime) { (void)d; (void)src; (void)mime; }
+static void wl_dnd_ds_send(void *d, struct wl_data_source *src, const char *mime, int32_t fd) {
+    WlClipState *cs = (WlClipState *)d;
+    uint8_t *snap = NULL;
+    size_t snap_len = 0u;
+    if (cs && src && fd >= 0 && mime) {
+        pthread_mutex_lock(&g_wl_clip_mu);
+        if (cs->dsrc == src && cs->dnd_own) {
+            // The window took its own files back: it already has the paths, and nobody reads.
+            pthread_mutex_unlock(&g_wl_clip_mu);
+            close(fd);
+            return;
+        }
+        if (cs->dsrc == src) {
+            const uint8_t *data = NULL;
+            size_t size = 0u;
+            if (strcmp(mime, FILES_LIST) == 0 && cs->dlist) {
+                data = cs->dlist;
+                size = cs->dlist_len;
+            } else if (strcmp(mime, "text/plain") == 0 && cs->dplain) {
+                data = cs->dplain;
+                size = cs->dplain_len;
+            }
+            if (data && size > 0u) {
+                snap = malloc(size);
+                if (snap) { memcpy(snap, data, size); snap_len = size; }
+            }
+        }
+        pthread_mutex_unlock(&g_wl_clip_mu);
+    }
+    if (snap) {
+        wl_clip_write_fd(fd, snap, snap_len);
+        free(snap);
+    }
+    if (fd >= 0) close(fd);
+}
+
+// The drag is over, wherever it ended: finished when a target took it, cancelled otherwise.
+// Never both: the source is gone after the first.
+static void wl_dnd_ds_end(void *d, struct wl_data_source *src, uint8_t state) {
+    WlClipState *cs = (WlClipState *)d;
+    if (!src) return;
+    if (cs) {
+        pthread_mutex_lock(&g_wl_clip_mu);
+        if (cs->dsrc == src) {
+            dnd_source_forget(cs);
+            cs->dsrc = NULL;
+            cs->dstate = state;
+        }
+        pthread_mutex_unlock(&g_wl_clip_mu);
+    }
+    wl_data_source_destroy(src);
+}
+static void wl_dnd_ds_cancelled(void *d, struct wl_data_source *src) { wl_dnd_ds_end(d, src, 3u); }
+static void wl_dnd_ds_dnd_fin(void *d, struct wl_data_source *src) { wl_dnd_ds_end(d, src, 2u); }
+static void wl_dnd_ds_drop(void *d, struct wl_data_source *src) { (void)d; (void)src; }
+static void wl_dnd_ds_action(void *d, struct wl_data_source *src, uint32_t a) { (void)d; (void)src; (void)a; }
+static const struct wl_data_source_listener wl_dnd_ds_l = {
+    .target = wl_dnd_ds_target,
+    .send = wl_dnd_ds_send,
+    .cancelled = wl_dnd_ds_cancelled,
+    .dnd_drop_performed = wl_dnd_ds_drop,
+    .dnd_finished = wl_dnd_ds_dnd_fin,
+    .action = wl_dnd_ds_action,
+};
+
 #ifdef UI_LINUX_SHELL_UNITY
 // The window's icon, in the sizes `data` has: see icon_apply.
 void blood_linux_window_icon(uint64_t handle, const uint8_t *data, uint64_t len) {
@@ -1967,6 +2149,7 @@ void blood_linux_title_recolor(uint64_t handle) {
 // addresses, one a line. 0 when there are none, or when they are our own.
 uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_files_read(s, out, cap);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_dpy || !out || cap < 16uLL) return 0uLL;
     WlClipState *cs = wl_clip_find(s);
     if (!cs) return 0uLL;
@@ -1988,6 +2171,208 @@ uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) {
     memcpy(out, cut ? "cut\n" : "copy\n", head);
     size_t got = files_receive(s->wl_dpy, cs->sel_offer, FILES_LIST, out + head, (size_t)cap - head);
     return got > 0u ? (uint64_t)(head + got) : 0uLL;
+}
+
+// Starts dragging this window's own files out to other programs. The source is kept apart from
+// the clipboard's: a drag changes neither the clipboard nor its files. Its events go on the same
+// queue as the clipboard's, which the loop dispatches while it waits, so nothing else has to
+// watch for them; and its send waits no longer than the clipboard's write limits, so a program
+// that does not read cannot hold the window.
+//
+// The serial is the one of the button press that is still held: keys and other events change the
+// one the clipboard uses. 0 when there is nothing to drag with, and then the carry stays inside.
+uint32_t blood_linux_drag_start(uint64_t handle, const uint8_t *list, uint64_t list_len, const uint8_t *plain, uint64_t plain_len) {
+    BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_start(s, list, list_len, plain, plain_len);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_dpy || !s->wl_surf) return 0u;
+    if (!list || list_len == 0u || list_len > WL_CLIP_MAX || plain_len > WL_CLIP_MAX) return 0u;
+    if (s->ptr_press_serial == 0u || (s->ptr_buttons & 1u) == 0u) return 0u;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs || !cs->dev || !cs->mgr) return 0u;
+    struct wl_event_queue *q = NULL;
+    pthread_mutex_lock(&g_wl_clip_mu);
+    q = cs->src_queue;
+    pthread_mutex_unlock(&g_wl_clip_mu);
+    if (!q) {
+        struct wl_event_queue *nq = wl_display_create_queue(s->wl_dpy);
+        if (!nq) return 0u;
+        pthread_mutex_lock(&g_wl_clip_mu);
+        if (!cs->src_queue) cs->src_queue = nq;
+        q = cs->src_queue;
+        pthread_mutex_unlock(&g_wl_clip_mu);
+        if (q != nq) wl_event_queue_destroy(nq);
+    }
+    uint8_t *dup_list = malloc((size_t)list_len);
+    if (!dup_list) return 0u;
+    memcpy(dup_list, list, (size_t)list_len);
+    uint8_t *dup_plain = NULL;
+    if (plain && plain_len > 0u) {
+        dup_plain = malloc((size_t)plain_len);
+        if (!dup_plain) { free(dup_list); return 0u; }
+        memcpy(dup_plain, plain, (size_t)plain_len);
+    }
+    struct wl_data_source *src = wl_data_device_manager_create_data_source(cs->mgr);
+    if (!src) { free(dup_list); free(dup_plain); return 0u; }
+    wl_proxy_set_queue((struct wl_proxy *)src, q);
+    wl_data_source_add_listener(src, &wl_dnd_ds_l, cs);
+    wl_data_source_offer(src, FILES_LIST);
+    if (dup_plain) wl_data_source_offer(src, "text/plain");
+    char marker[WL_CLIP_SELF_CAP];
+    uint64_t tok = (uint64_t)(cs - g_wl_clip) + 1uLL;
+    int mn = snprintf(marker, sizeof(marker), WL_CLIP_SELF_PREFIX "%lx-%llx-%llx",
+                      (unsigned long)getpid(), (unsigned long long)wl_clip_process_nonce(),
+                      (unsigned long long)tok);
+    // The marker says to this same window that the files are already here.
+    if (mn > 0 && (size_t)mn < sizeof(marker)) wl_data_source_offer(src, marker);
+    if (cs->mgr_ver >= 3u) wl_data_source_set_actions(src, DND_COPY | DND_MOVE);
+    struct wl_data_source *old = NULL;
+    pthread_mutex_lock(&g_wl_clip_mu);
+    old = cs->dsrc;
+    if (old) dnd_source_forget(cs);
+    cs->dsrc = src;
+    cs->dlist = dup_list;
+    cs->dlist_len = (size_t)list_len;
+    cs->dplain = dup_plain;
+    cs->dplain_len = dup_plain ? (size_t)plain_len : 0u;
+    cs->dtoken = tok;
+    cs->dstate = 1u;
+    cs->dtaken = 0u;
+    pthread_mutex_unlock(&g_wl_clip_mu);
+    if (old) wl_data_source_destroy(old);
+    wl_data_device_start_drag(cs->dev, src, s->wl_surf, NULL, s->ptr_press_serial);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+    return 1u;
+}
+
+// What the drag over the window is doing, in points like the pointer's. `uris` gets the address
+// list of another program the first time this offer is seen, and `len` says how much.
+uint32_t blood_linux_drag_state(uint64_t handle, BloodDragLook *out, uint8_t *uris, uint64_t cap) {
+    BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_state(s, out, uris, cap);
+    if (!out) return 0u;
+    memset(out, 0, sizeof(*out));
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs) return 0u;
+    double sc = (double)ui_scale_of(s);
+    if (sc <= 0.0) sc = 1.0;
+    pthread_mutex_lock(&g_wl_clip_mu);
+    out->phase = cs->dnd_phase;
+    out->own = cs->dnd_own;
+    out->action = cs->dnd_action != 0u ? cs->dnd_action : (cs->dnd_accepted ? cs->dnd_pref : 0u);
+    out->fresh = cs->dnd_fresh;
+    out->x = (float)(wl_fixed_to_double(cs->dnd_x) / sc);
+    out->y = (float)(wl_fixed_to_double(cs->dnd_y) / sc);
+    if (cs->dnd_fresh) {
+        if (cs->dnd_uris_len == 0u) {
+            // Nothing to hand over: a source without addresses, or one that did not answer.
+            cs->dnd_fresh = 0u;
+        } else if (!uris || (uint64_t)cs->dnd_uris_len > cap) {
+            // Not all of it fits here: `fresh` 2 asks for more room, and none is taken yet.
+            out->fresh = 2u;
+        } else {
+            memcpy(uris, cs->dnd_uris, cs->dnd_uris_len);
+            out->len = (uint64_t)cs->dnd_uris_len;
+            cs->dnd_fresh = 0u;
+        }
+    }
+    pthread_mutex_unlock(&g_wl_clip_mu);
+    return 1u;
+}
+
+// What the window takes from the drag over it: nothing, or files as a copy or a move. The
+// compositor chooses between copy and move by the modifiers, as it does for every program.
+uint32_t blood_linux_drag_answer(uint64_t handle, uint32_t ok, uint32_t copy) {
+    BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_answer(s, ok, copy);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs || !cs->dnd_offer || cs->dnd_phase != DND_OVER) return 0u;
+    uint8_t okb = ok ? 1u : 0u;
+    uint8_t copyb = copy ? 1u : 0u;
+    if (cs->dnd_said != 0u && cs->dnd_ok == okb && cs->dnd_copy == copyb) return 1u;
+    cs->dnd_said = 1u;
+    cs->dnd_ok = okb;
+    cs->dnd_copy = copyb;
+    const char *mime = NULL;
+    if (okb) {
+        if ((cs->dnd_files & 1u) != 0u) mime = FILES_LIST;
+        else if ((cs->dnd_files & 2u) != 0u) mime = FILES_GNOME;
+    }
+    if (!mime) {
+        wl_data_offer_accept(cs->dnd_offer, cs->dnd_serial, NULL);
+        if (cs->mgr_ver >= 3u) wl_data_offer_set_actions(cs->dnd_offer, 0u, 0u);
+        cs->dnd_accepted = 0u;
+        cs->dnd_pref = 0u;
+        return 1u;
+    }
+    // A move is preferred, as inside. Without version 3 there are no actions, and it is a copy.
+    uint32_t pref = copyb ? DND_COPY : DND_MOVE;
+    if (cs->mgr_ver < 3u) {
+        pref = DND_COPY;
+        wl_data_offer_accept(cs->dnd_offer, cs->dnd_serial, mime);
+    } else {
+        if (cs->dnd_source_actions != 0u && (cs->dnd_source_actions & pref) == 0u) {
+            pref = (cs->dnd_source_actions & DND_COPY) != 0u ? DND_COPY : 0u;
+        }
+        if (pref == 0u) {
+            wl_data_offer_accept(cs->dnd_offer, cs->dnd_serial, NULL);
+            wl_data_offer_set_actions(cs->dnd_offer, 0u, 0u);
+            cs->dnd_accepted = 0u;
+            cs->dnd_pref = 0u;
+            return 1u;
+        }
+        wl_data_offer_accept(cs->dnd_offer, cs->dnd_serial, mime);
+        wl_data_offer_set_actions(cs->dnd_offer, DND_COPY | DND_MOVE, pref);
+    }
+    cs->dnd_pref = pref;
+    cs->dnd_accepted = 1u;
+    return 1u;
+}
+
+// The drag over the window has ended here. `took` says a job took it, and then the offer is
+// finished so the source knows the files went somewhere; otherwise it is only let go.
+uint32_t blood_linux_drag_done(uint64_t handle, uint32_t took) {
+    BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_done(s, took);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs || !cs->dnd_offer) return 0u;
+    struct wl_data_offer *offer = cs->dnd_offer;
+    bool finish = took != 0u && cs->dnd_accepted != 0u && cs->dnd_pref != 0u && cs->mgr_ver >= 3u;
+    cs->dnd_offer = NULL;
+    dnd_clear_target(cs);
+    if (finish) wl_data_offer_finish(offer);
+    wl_data_offer_destroy(offer);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+    return 1u;
+}
+
+// Whether files are better handed to the compositor as soon as they are carried. Until then the
+// pointer belongs to this window even where another one covers it, which would not get them. It
+// needs a desktop that looks at Ctrl during a drag, as KDE and GNOME do and wlroots does not.
+uint32_t blood_linux_drag_early(uint64_t handle) {
+    BORROW_SHELL(s, handle);
+    if (!s || s->dead) return 0u;
+    if (s->kind == UI_SURFACE_XCB) return 1u;
+    return s->kind == UI_SURFACE_WAYLAND && s->drag_mods ? 1u : 0u;
+}
+
+// How this window's own drag out ended: 0 none, 1 out, 2 finished, 3 cancelled. Finished and
+// cancelled are told once, and out only once the compositor has taken the pointer for it.
+uint32_t blood_linux_drag_out(uint64_t handle) {
+    BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_out(s);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs) return 0u;
+    uint32_t st = 0u;
+    pthread_mutex_lock(&g_wl_clip_mu);
+    st = cs->dstate;
+    if (st >= 2u) cs->dstate = 0u;
+    else if (cs->dtaken == 0u) st = 0u;
+    pthread_mutex_unlock(&g_wl_clip_mu);
+    return st;
 }
 #endif
 

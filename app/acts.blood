@@ -403,6 +403,15 @@ pub fn App.cancel(mut a: App) {
         a.auth_cancel()
         return
     }
+    // Nothing that was pressed opens when it comes up, since Escape gave it up.
+    a.tap = NONE
+    a.tap_path = std.path.OsPath.new()
+    // What the button took is let go, and nothing happens when it comes up or if it moves later.
+    if a.holds() || a.lent_out {
+        a.give_up()
+        a.forget_lent()
+        return
+    }
     a.focus = .List
     if !(a.mode is .Browse) {
         a.mode = .Browse
@@ -482,6 +491,19 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
     if a.mode is .Auth { .. } {
         a.auth_key(key, mods)
         return
+    }
+    if a.mode is .Side { at } {
+        a.side_key(key, mods, at)
+        return
+    }
+    if a.mode is .Commands { at } {
+        a.commands_key(key, at)
+        return
+    }
+    // The lines between the panels.
+    if mods.cmd && mods.shift && !mods.opt {
+        if key is .Left { a.tune_lines(-40.0); return }
+        if key is .Right { a.tune_lines(40.0); return }
     }
     if a.mode is .Menu { .. } {
         a.menu_key(key)
@@ -617,8 +639,12 @@ pub fn App.menu_at(mut a: App, ix: u64) {
     if a.mode is .Menu { x, y, items, of, .. } { a.mode = .Menu { x, y, items: items.clone(), at: ix, of: of.clone() } }
 }
 
-/// Typing in the list filters it.
+/// Typing in the list filters it. Letters in the side bar go back to it, which filters as always.
 pub fn App.type_in(mut a: App, text: str) {
+    if a.mode is .Side { .. } {
+        a.mode = .Browse
+        a.focus = .List
+    }
     if !(a.mode is .Browse) || !(a.pane.trip is .None) { return }
     let next = a.pane.query.value.clone()
     next.push(text)
@@ -629,17 +655,23 @@ pub fn App.type_in(mut a: App, text: str) {
 // The pointer, at `x`, `y` of the list
 
 pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods) {
+    if a.mode is .Side { .. } {
+        a.mode = .Browse
+        a.focus = .List
+    }
     if a.mode is .Preview {
         // Here they come from the edge of the glass.
         a.focus = .Over
         if a.reel_thumb() is .Some(t) {
             a.drag = .Reel { grip: t.grip(y) }
-            a.drag_to(x, y)
+            a.drag_to(x, y, ui.Mods {})
         }
         return
     }
     a.focus = .List
     a.tap = NONE
+    a.tap_path = std.path.OsPath.new()
+    a.carry = Carry {}
     if a.mode is .Menu { .. } {
         a.mode = .Browse
         if button is .Left { return }
@@ -650,7 +682,7 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
     if !(a.pane.trip is .None) { return }
     if button is .Left && x > a.list_w() - THUMB_ROOM && a.thumb() is .Some(t) {
         a.drag = .Thumb { grip: t.grip(y) }
-        a.drag_to(x, y)
+        a.drag_to(x, y, ui.Mods {})
         return
     }
     let row = a.row_at(x, y)
@@ -662,17 +694,39 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
                 a.pane.cursor = NONE
                 a.pane.anchor = NONE
             } else if mods.shift { a.pick_to(row) }
-            else if mods.cmd { a.pick_toggle(row) }
+            else if mods.cmd {
+                // Ctrl may be down for a copy by dragging, so one that is selected is only let out
+                // of the rest when the button goes up without a drag.
+                let held = a.takes_hold(x, row) && !a.in_bin()
+                let was = a.pane.picked[e]
+                if was && held { a.pane.cursor = row } else { a.pick_toggle(row) }
+                if held {
+                    a.take_hold(x, y, row)
+                    if was { a.carry.off = true } else { a.carry.only = NONE }
+                }
+            }
             else if clicks >= 2u32 && a.pane.cursor == row && a.pane.picked[e] {
                 // A third press is not a second double click.
                 if clicks == 2u32 && !single { a.open_picked() }
+            } else if a.takes_hold(x, row) {
+                // The icon, the name or a tile takes what is selected with it. One of several that
+                // was pressed is left alone until the button goes up: all of them are carried.
+                if a.pane.picked[e] && a.pane.count > 1u64 {
+                    a.pane.cursor = row
+                    a.pane.anchor = row
+                } else {
+                    a.pick_only(row)
+                }
+                a.peek(e, true)
+                a.take_hold(x, y, row)
+                // Who clicks twice out of habit does not go two folders in, and who clicks elsewhere to
+                // be done with a name does not want what is there.
+                if single && clicks < 2u32 && !naming { a.set_tap(row, e) }
             } else {
                 a.pick_only(row)
                 a.peek(e, true)
                 a.drag = .Rows
-                // Who clicks twice out of habit does not go two folders in, and who clicks elsewhere to be
-                // done with a name does not want what is there.
-                if single && clicks < 2u32 && !naming { a.tap = row }
+                if single && clicks < 2u32 && !naming { a.set_tap(row, e) }
             }
         }
         .Right => {
@@ -685,14 +739,48 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
 }
 
 /// The button goes up. If one click opens, this is when, and only if nothing was dragged.
-pub fn App.release(mut a: App, done: bool) {
+pub fn App.release(mut a: App, done: bool, mods: ui.Mods) {
     let row = a.tap
     a.tap = NONE
     a.drag = .None
-    if done && row != NONE && row == a.pane.cursor && a.pane.count == 1u64 { a.open_picked() }
+    // What was carried goes where it was taken to, unless the button did not come up on it.
+    if a.carrying() {
+        if done && !a.lend_waits() { a.carry_release(mods.cmd) } else { a.unlend() }
+        a.carry = Carry {}
+        return
+    }
+    let only = a.carry.only
+    let only_path = a.carry.only_path.clone()
+    let off = a.carry.off
+    a.carry = Carry {}
+    if off {
+        if done && a.row_is(only, only_path) { a.pick_toggle(only) }
+        return
+    }
+    // One of several that was pressed and not dragged is then left on its own.
+    if done && a.row_is(only, only_path) { a.pick_only(only) }
+    if done && a.row_is(row, a.tap_path) && row == a.pane.cursor && a.pane.count == 1u64 { a.open_picked() }
 }
 
-pub fn App.drag_to(mut a: App, x: f32, y: f32) {
+/// The row that opens when it is let go, with the entry that is in it now.
+fn App.set_tap(mut a: App, row: u64, e: u64) {
+    a.tap = row
+    a.tap_path = a.pane.page.entry(e)
+}
+
+/// Whether the row of the pane with the focus still holds the entry that was there, and not another
+/// one, since a folder read again between two presses puts another file in it.
+fn App.row_is(a: App, row: u64, was: std.path.OsPath) -> bool {
+    if row == NONE || row >= a.pane.rows.len() { return false }
+    a.pane.page.entry(a.pane.rows[row].to_u64()) == was
+}
+
+pub fn App.drag_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {
+    // What the button took goes with the pointer once it has gone far enough.
+    if a.holds() {
+        a.carry_to(x, y, mods)
+        return
+    }
     match a.drag {
         .None => ()
         .Rows => {
@@ -713,6 +801,8 @@ pub fn App.drag_to(mut a: App, x: f32, y: f32) {
                 a.clamp()
             }
         }
+        // A line between the panels moves where it is grabbed, in `grip_to`.
+        .Line { .. } => ()
         .Reel { grip } => {
             let .Some(t) = a.reel_thumb() else { return }
             let room = a.glass_h() - t.h
@@ -746,6 +836,7 @@ pub fn App.wheel(mut a: App, dy: f32, precise: bool) {
         a.pane.goal = (a.pane.goal + dy.to_f64() * 4.0).round()
     }
     a.clamp()
+    a.carry_follow()
 }
 
 pub struct Thumb { y: f32, h: f32 }

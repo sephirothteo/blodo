@@ -8,6 +8,15 @@ pub const NONE: u64 = std.u64.MAX
 pub const ROW: f32 = 30.0
 pub const BAR: f32 = 56.0
 pub const SIDE: f32 = 212.0
+/// How narrow and how wide the side bar may be made, and how wide the panel on the right.
+pub const SIDE_LEAST: f32 = 150.0
+pub const SIDE_MOST: f32 = 400.0
+pub const PANEL_DEFAULT: f32 = 300.0
+pub const PANEL_LEAST: f32 = 220.0
+pub const PANEL_MOST: f32 = 640.0
+/// The least a list has, beside the panel and with two panes.
+pub const PANE_LEAST: f32 = 238.0
+pub const LIST_LEAST: f32 = 320.0
 pub const HEAD: f32 = 32.0
 pub const FOOT: f32 = 30.0
 /// A window narrower than this hides the side bar, and with two panes one narrower than that.
@@ -37,6 +46,8 @@ pub enum Want {
     Write { text: str }
     /// Files for the clipboard, and what a program that only takes text gets.
     Hold { paths: Vec<std.path.OsPath>, cut: bool, text: str }
+    /// Files that go out as a drag, which another program may take.
+    Lend { paths: Vec<std.path.OsPath> }
     /// Takes our files off the clipboard.
     Unhold
     /// The details of these entries before those of the rest.
@@ -150,6 +161,10 @@ pub enum Mode {
     Preview
     /// The sheet with the keys.
     Help
+    /// The keyboard walks the side bar, at number `at` of the places and the disks.
+    Side { at: u64 }
+    /// The palette of commands, with number `at` of them marked.
+    Commands { at: u64 }
 }
 
 @derive(Copy, Eq)
@@ -164,7 +179,13 @@ pub enum Drag {
     Thumb { grip: f32 }
     /// The same with that of the preview.
     Reel { grip: f32 }
+    /// Moving the line of one of the panels.
+    Line { line: Edge }
 }
+
+/// A line between two panels, which can be moved to make one wider and the other narrower.
+@derive(Copy, Eq, Show)
+pub enum Edge { Side, Split, Panel }
 
 /// A folder on screen, with everything the user has done in it.
 pub struct Pane {
@@ -242,6 +263,15 @@ pub struct App {
     size: ui.Size = ui.Size { w: 1_180.0, h: 760.0 }
     settings: Settings = Settings {}
     grid_pull: f32 = 0.0
+    /// The panel on the right is asked for, which it shows when there is room for it.
+    panel: bool = false
+    /// How wide the side bar was made, how much of the panes the left one takes, and how wide the
+    /// panel was made.
+    side_size: f32 = SIDE
+    split: f32 = 0.5
+    panel_size: f32 = PANEL_DEFAULT
+    /// The pointer is over a line that can be moved, or holds one.
+    line_hot: bool = false
     /// When the scale of the grid stops changing and its pictures are wanted again, or 0.
     zoom_at: u64 = 0u64
     /// The desktop has light windows, and the watch that says when that changes.
@@ -316,8 +346,24 @@ pub struct App {
     form: Form = .Zip
     focus: Focus = .Keep
     drag: Drag = .None
-    /// The row pressed that opens when it is let go, if one click is enough for that.
+    /// What the button took to carry to another folder, and where it is going.
+    carry: Carry = Carry {}
+    /// The paths lent to another program by a drag out of the window, until it ends, and the pane
+    /// and folder they came from.
+    lent: Vec<std.path.OsPath> = []
+    lent_from: std.path.OsPath = std.path.OsPath.new()
+    lent_right: bool = false
+    lent_out: bool = false
+    /// Files go to the desktop as soon as they are carried, so that a window over this one gets them.
+    lends_early: bool = false
+    /// Another program's drag over the window, or this one's own coming back.
+    drag_in: Option<DragIn> = .None
+    /// The drag over the window was given up here, as with Escape, and is refused until it ends.
+    gave_up: bool = false
+    /// The row pressed that opens when it is let go, if one click is enough for that, and the entry
+    /// it was, since a folder read again puts another one there.
     tap: u64 = NONE
+    tap_path: std.path.OsPath = std.path.OsPath.new()
     wants: Vec<Want> = []
 }
 
@@ -358,7 +404,12 @@ pub fn Names.has(s: Names, name: [u8]) -> bool {
 
 // Where things are
 
-pub fn App.side(a: App) -> f32 { if a.size.w < (if a.two() { SIDE_FROM_TWO } else { SIDE_FROM }) { 0.0 } else { SIDE } }
+pub fn App.side(a: App) -> f32 {
+    if a.size.w < (if a.two() { SIDE_FROM_TWO } else { SIDE_FROM }) { return 0.0 }
+    // The lists keep their least, however wide the side bar was made.
+    let most = std.num.min(SIDE_MOST, a.size.w - (if a.two() { PANE_LEAST * 2.0 + 1.0 } else { PANE_LEAST }))
+    std.num.min(std.num.max(a.side_size, SIDE_LEAST), std.num.max(most, SIDE_LEAST))
+}
 
 /// Where the list starts in the window.
 pub fn App.list_y(a: App) -> f32 { BAR + a.strip() + HEAD }
@@ -369,12 +420,12 @@ pub fn App.in_bin(a: App) -> bool { a.pane.in_bin() }
 
 pub fn Pane.in_bin(p: Pane) -> bool { p.page.path.is_empty() }
 
-fn App.furthest(a: App) -> f64 { a.furthest_in(a.pane) }
+fn App.furthest(a: App) -> f64 { a.furthest_in(a.pane, a.right) }
 
-/// How far down the list of a pane goes. In the list a whole row is left free under the last one,
-/// so that the background can be reached there.
-fn App.furthest_in(a: App, of: Pane) -> f64 {
-    let p = a.plan()
+/// How far down the list of a pane on one side goes. In the list a whole row is left free under the
+/// last one, so that the background can be reached there.
+fn App.furthest_in(a: App, of: Pane, right: bool) -> f64 {
+    let p = a.plan_in(right)
     let spare = if a.settings.grid { 12.0 } else { ROW }
     std.num.max(p.top.to_f64() + p.lines(of.rows.len()).to_f64() * p.h.to_f64() + spare.to_f64() - a.list_h().to_f64(), 0.0)
 }
@@ -651,6 +702,7 @@ pub fn App.travel(mut a: App, move trip: Trip) {
     let _ = a.done_writing()
     a.mode = .Browse
     a.drag = .None
+    a.give_up()
     a.focus = .List
     let path = trip.path.clone()
     let name = if trip.picked is .None { trip.name.clone() } else { std.bytes.Bytes.new() }
@@ -697,7 +749,10 @@ pub fn App.go_up(mut a: App) {
     }
 }
 
-pub fn App.can_go_up(a: App) -> bool { a.pane.page.path.len() > 1u64 }
+pub fn App.can_go_up(a: App) -> bool { a.pane.can_go_up() }
+
+/// Whether there is a folder above the one a pane shows.
+pub fn Pane.can_go_up(p: Pane) -> bool { p.page.path.len() > 1u64 }
 
 /// Reads the folder on screen again.
 fn App.read_again(mut a: App) {
@@ -1516,7 +1571,8 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
     }
     // The wheel stopped: the pictures of the new scale are wanted.
     if a.zoom_at != 0u64 && a.now >= a.zoom_at { a.zoom_at = 0u64 }
-    if a.moving() { dirty = true }
+    let (pushed, push) = a.carry_push(dt)
+    if a.moving() || push != 0.0 { dirty = true }
     a.in_both({ mut a =>
         if a.pane.reread_at != 0u64 && a.now >= a.pane.reread_at {
             // What is being read now may have passed that point already, so it is read again after.
@@ -1527,9 +1583,14 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
             a.pane.over_since = std.u64.MAX - REST
             a.peek(a.entry_at(a.pane.over), false)
         }
+        if push != 0.0 && a.right == pushed {
+            a.pane.goal += push
+            a.clamp()
+        }
         a.pane.scroll = nearer(a.pane.scroll, a.pane.goal, dt)
     })
     a.lens.reel = nearer(a.lens.reel, a.lens.goal, dt)
+    a.carry_follow()
     dirty
 }
 
@@ -1600,17 +1661,17 @@ priv fn Page.note_lack(mut p: Page, i: u32, mut at: Vec<u32>) {
 }
 
 /// The entries of a pane that are on screen and lack details.
-priv fn App.unknown_in(a: App, p: Pane) -> Vec<u32> {
+priv fn App.unknown_in(a: App, p: Pane, right: bool) -> Vec<u32> {
     let at: Vec<u32> = []
-    let (from, to) = a.sight_of(p)
+    let (from, to) = a.sight_of(p, right)
     for r in from..to { if !p.page.list.meta[p.rows[r].to_u64()].known { at.push(p.rows[r]) } }
     at
 }
 
-fn App.missing_here(a: App) -> u64 { a.unknown_in(a.pane).len() }
+fn App.missing_here(a: App) -> u64 { a.unknown_in(a.pane, a.right).len() }
 
 /// Whether a row on screen lacks them, on either side.
-fn App.bare(a: App) -> bool { a.missing_here() > 0u64 || a.other is .Some(p) && a.unknown_in(p).len() > 0u64 }
+fn App.bare(a: App) -> bool { a.missing_here() > 0u64 || a.other is .Some(p) && a.unknown_in(p, !a.right).len() > 0u64 }
 
 /// Asks for the details of the rows on screen before the rest, while they are on their way. True if
 /// some of them will come at once.
@@ -1623,7 +1684,7 @@ pub fn App.look_first(mut a: App) -> bool {
 priv fn App.look_first_here(mut a: App) {
     let found = a.finds() && a.pane.hunt.answered && !a.pane.page.whole
     if !a.pane.partial && !found { return }
-    let at = a.unknown_in(a.pane)
+    let at = a.unknown_in(a.pane, a.right)
     if at.len() == 0u64 || at == a.pane.first { return }
     a.pane.first = at.clone()
     a.wants.push(if found { .Look { quest: a.pane.quest, at: move at } } else { .First { turn: a.pane.turn, at: move at } })

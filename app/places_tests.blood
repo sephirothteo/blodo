@@ -153,3 +153,21 @@ test "the menu offers what can be done with favourites" {
     let _ = a.hear(.Folder { turn: a.pane.turn, page: page_of("", ["viejo"]), watch: -1 })
     assert a.in_bin() && offered(a) == "-"
 }
+
+test "the side bar keeps this computer's disks apart from the network, with their own numbers" {
+    let drives: Vec<Drive> = []
+    drives.push(Drive { path: path("/"), used: 1u64, free: 1u64 })
+    drives.push(Drive { path: path("/mnt/nas"), used: 0u64, free: 0u64, far: true })
+    drives.push(Drive { path: path("/mnt/ssd"), used: 1u64, free: 1u64 })
+    drives.push(Drive { path: path("/run/user/1000/gvfs/smb-share"), used: 0u64, free: 0u64, gvfs: true })
+    drives.push(Drive { path: path("/mnt/usb"), used: 1u64, free: 1u64 })
+    // Those of this computer first, each still at its own place among all of them.
+    let out = ""
+    for i in drive_order(drives.clone()) { out.push("$i ") }
+    assert out == "0 2 4 1 3 "
+    assert !drive_is_network(drives[2u64])
+    assert drive_is_network(drives[1u64]) && drive_is_network(drives[3u64])
+    // With no disk at all there is still the heading to reach a server from.
+    let none: Vec<Drive> = []
+    assert drive_order(none).len() == 0u64
+}

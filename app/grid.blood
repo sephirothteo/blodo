@@ -41,8 +41,11 @@ fn App.zoom_grid(mut a: App, dy: f32, precise: bool) {
     }
 }
 
-pub fn App.plan(a: App) -> Plan {
-    let w = a.list_w()
+pub fn App.plan(a: App) -> Plan { a.plan_in(a.right) }
+
+/// The same for the pane on one side.
+pub fn App.plan_in(a: App, right: bool) -> Plan {
+    let w = a.pane_w(right)
     if !a.settings.grid { return Plan { across: 1u64, left: 0.0, top: 0.0, w: std.num.max(w - EDGE, 0.0), h: ROW, gap: 0.0 } }
     let room = std.num.max(w - GRID_PAD - THUMB_ROOM, TILE_LEAST * 0.75)
     let across = std.num.max(1u64, (room / (TILE_LEAST * a.settings.grid_scale)).to_u64())
@@ -76,11 +79,11 @@ priv fn Plan.hits(p: Plan, x: f32, y: f64) -> bool {
 }
 
 /// The row under a point of the list, or `NONE`.
-pub fn App.row_at(a: App, x: f32, y: f32) -> u64 { a.row_in(a.pane, x, y) }
+pub fn App.row_at(a: App, x: f32, y: f32) -> u64 { a.row_in(a.pane, a.right, x, y) }
 
-/// The same in the list of a pane.
-fn App.row_in(a: App, of: Pane, x: f32, y: f32) -> u64 {
-    let p = a.plan()
+/// The same in the list of a pane on one side.
+fn App.row_in(a: App, of: Pane, right: bool, x: f32, y: f32) -> u64 {
+    let p = a.plan_in(right)
     let down = of.scroll + y.to_f64()
     if y < 0.0 || !p.hits(x, down) { return NONE }
     let (line, col) = p.near(x, down)
@@ -96,11 +99,11 @@ fn App.row_near(a: App, x: f32, y: f32) -> u64 {
 }
 
 /// The rows that show, at least in part: the first, and the one after the last.
-fn App.in_sight(a: App) -> (u64, u64) { a.sight_of(a.pane) }
+fn App.in_sight(a: App) -> (u64, u64) { a.sight_of(a.pane, a.right) }
 
-/// The same in the list of a pane.
-fn App.sight_of(a: App, of: Pane) -> (u64, u64) {
-    let p = a.plan()
+/// The same in the list of a pane on one side.
+fn App.sight_of(a: App, of: Pane, right: bool) -> (u64, u64) {
+    let p = a.plan_in(right)
     let n = of.rows.len()
     let line = (std.num.max(of.scroll - p.top.to_f64(), 0.0) / p.h.to_f64()).to_u64()
     (std.num.min(line * p.across, n), std.num.min((line + (a.list_h() / p.h).to_u64() + 2u64) * p.across, n))
@@ -200,12 +203,13 @@ fn App.name_box(a: App, row: u64) -> ui.Rect {
     ui.Rect.new(std.num.max(std.num.min((b.x + (b.w - w) / 2.0).round(), a.list_w() - w - 8.0), 8.0), b.y + a.name_y() - 6.0, w, 28.0)
 }
 
-priv fn tiles(a: App, of: Pane, writing: u64, look: Look, mut v: ui.View<Msg>) {
-    let p = a.plan()
-    let (first, last) = a.sight_of(of)
+priv fn tiles(a: App, of: Pane, right: bool, writing: u64, look: Look, mut v: ui.View<Msg>) {
+    let p = a.plan_in(right)
+    let (first, last) = a.sight_of(of, right)
     let words = Words.of(of.query.value)
     let found = of.finds()
     let room = ((p.w - NAME_PAD * 2.0) / ADVANCE_SMALL).to_u64()
+    let drop = a.carry_row(right)
     for r in first..last {
         let e = of.rows[r].to_u64()
         let m = of.page.list.meta[e]
@@ -217,6 +221,8 @@ priv fn tiles(a: App, of: Pane, writing: u64, look: Look, mut v: ui.View<Msg>) {
         if on || r == of.over {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + p.gap / 2.0, b.y + p.gap / 2.0, b.w - p.gap, b.h - p.gap), fill: if on { look.wash } else { look.hover }, radius: 3.0 })
         }
+        // What is carried would go into this folder.
+        if r == drop { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + p.gap / 2.0, b.y + p.gap / 2.0, b.w - p.gap, b.h - p.gap), fill: ui.Color.clear(), border_w: 2.0, border_color: look.blood, radius: 3.0 }) }
         if a.shot_of(of.page, e) is .None { shape(look, raw, m.flags, on, faint, ui.Rect.new(b.x, b.y + SHOT_Y, b.w, a.shot_h()), mut v) }
         if e == writing { continue }
 
@@ -254,13 +260,13 @@ priv fn tiles(a: App, of: Pane, writing: u64, look: Look, mut v: ui.View<Msg>) {
 /// The small pictures there are of what shows, each in the middle of its room. They are as large as
 /// they were made, dot by dot, unless the box has shrunk.
 priv fn pictures(a: App, of: Pane, right: bool, mut v: ui.View<Msg>) {
-    let p = a.plan()
+    let p = a.plan_in(right)
     let d = a.lens.density
     let mine = right == a.right
     let plain = if mine { ui.StyleId.none() } else { v.style(ui.Style { opacity: 0.7 }) }
     let pale = v.style(ui.Style { opacity: if mine { 0.45 } else { 0.3 } })
     let left = a.pane_x(right)
-    let (first, last) = a.sight_of(of)
+    let (first, last) = a.sight_of(of, right)
     for r in first..last {
         let e = of.rows[r].to_u64()
         let .Some(shot) = a.shot_of(of.page, e) else { continue }
