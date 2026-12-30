@@ -132,8 +132,8 @@ Where the speed comes from:
 - **Copy and paste to and from other programs**, such as Dolphin.
 - **Ten languages**: English, Spanish, French, Portuguese, Italian, German, Japanese,
   Simplified Chinese, Arabic, and Catalan. It starts in the one of the desktop.
-- **Dark and light themes**. On Omarchy, the system theme takes the colors of the desktop
-  and follows them when they change.
+- **Dark and light themes**. It starts in the one of the desktop, and follows it when it
+  changes. On Omarchy it takes the colors of the desktop too.
 - **Everything from the keyboard**: the side bar with **F6**, and a palette of every command
   with **Ctrl+Shift+P**.
 - **Offline**: Blodo never connects to anything on its own.
@@ -161,7 +161,11 @@ chmod +x Blodo-x86_64.AppImage
 ./Blodo-x86_64.AppImage
 ```
 
-It is a single file, so there is nothing to install. It needs a graphics card with Vulkan and
+It is a single file, so there is nothing to install. Blodo never looks for updates, but tools
+such as [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) can update the
+file and download only what changed.
+
+It needs a graphics card with Vulkan and
 a system with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12, Fedora 36, or anything
 later. It is tested on Wayland, with KDE Plasma and with Hyprland.
 

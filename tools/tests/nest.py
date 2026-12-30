@@ -157,7 +157,12 @@ def kwin(width=1280, height=860, extra=(), scale=1):
     return p
 
 
-def app(prog, args=(), home="/dev/shm/demo-explorer", log="app.log", **more):
+def app(prog, args=(), home="/dev/shm/demo-explorer", log="app.log", dark=True, **more):
+    # The checks look at the colours of the dark theme, and nobody chose one: the desktop asks for it.
+    kde = home + "/.config/kdeglobals"
+    if dark and not os.path.exists(kde):
+        os.makedirs(os.path.dirname(kde), exist_ok=True)
+        with open(kde, "w") as f: f.write("[Colors:Window]\nBackgroundNormal=32,35,38\n")
     env = dict(os.environ, WAYLAND_DISPLAY=SOCK, HOME=home, EXPLORER_TRACE="1", **more)
     # Neither the user's trash nor their settings.
     for name in ("DISPLAY", "XDG_DATA_HOME", "XDG_CONFIG_HOME"): env.pop(name, None)

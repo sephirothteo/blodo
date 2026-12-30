@@ -7,7 +7,7 @@ pub enum Theme { Dark, Light, System }
 
 /// What has been chosen. The defaults are what there is until someone chooses.
 pub struct Settings {
-    theme: Theme = .Dark
+    theme: Theme = .System
     /// Nothing is the language of the desktop.
     tongue: Option<Tongue> = .None
     /// Starts in `folder`, where it was left, and not in the home folder.
@@ -317,18 +317,72 @@ fn Line.write_kept(l: Line) -> i32 needs { Sys, std.os.Libc } {
 /// Where KDE keeps its own.
 fn colours_file(config: std.path.OsPath) -> std.path.OsPath { config.join(b"kdeglobals") }
 
+/// Where GNOME keeps its own, with all its other settings.
+fn dconf_file(config: std.path.OsPath) -> std.path.OsPath { config.join(b"dconf/user") }
+
 /// Whether the desktop has light windows. KDE says it with a colour, or with the name of a set of
-/// them. Others may say it to GTK. If nobody does, they are dark, as this one is.
+/// them. GNOME says it in its settings, and others may say it to GTK. If nobody asks for dark
+/// windows, they are light.
 fn desktop_is_light(config: std.path.OsPath) -> bool needs { std.os.Libc } {
-    let kde = text_of(colours_file(config))
-    if value_in(kde.view_of(), "Colors:Window", "BackgroundNormal") is .Some(rgb) && shine_of(rgb) is .Some(n) { return n >= 128u64 }
-    for text in [kde, text_of(config.join(b"kdedefaults/kdeglobals"))] {
-        if value_in(text.view_of(), "General", "ColorScheme") is .Some(name) { return !says_dark(name) }
+    if kde_is_light(config) is .Some(light) { return light }
+    let dconf = text_of(dconf_file(config))
+    // "default" is no answer.
+    if dconf_text(dconf.view_of(), "/org/gnome/desktop/interface/color-scheme") is .Some(said) {
+        if std.bytes.eq(said, "prefer-dark") { return false }
+        if std.bytes.eq(said, "prefer-light") { return true }
     }
     for way in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
         if value_in(text_of(config.join(way)).view_of(), "Settings", "gtk-application-prefer-dark-theme") is .Some(on) { return std.bytes.eq(on, "0") || std.bytes.eq(on, "false") }
     }
-    false
+    true
+}
+
+/// What KDE says of it, if it says anything.
+priv fn kde_is_light(config: std.path.OsPath) -> Option<bool> needs { std.os.Libc } {
+    let kde = text_of(colours_file(config))
+    if value_in(kde.view_of(), "Colors:Window", "BackgroundNormal") is .Some(rgb) && shine_of(rgb) is .Some(n) { return .Some(n >= 128u64) }
+    for text in [kde, text_of(config.join(b"kdedefaults/kdeglobals"))] {
+        if value_in(text.view_of(), "General", "ColorScheme") is .Some(name) { return .Some(!says_dark(name)) }
+    }
+    .None
+}
+
+/// The text that `key` has in a file of dconf, which is a table of GVDB: a head of 24 bytes that says
+/// where the table is, and in the table two counts, that many words of four bytes, and the items. An
+/// item has the end of its name, and the number of the item that has what goes before.
+fn dconf_text(db: [u8], key: str) -> Option<[u8]> {
+    if db.len < 24u64 || !std.bytes.eq(db[0u64..8u64], "GVariant") { return .None }
+    let from = std.bytes.load_u32_le(db, 16u64).to_u64()
+    let end = std.bytes.load_u32_le(db, 20u64).to_u64()
+    if end > db.len || from + 8u64 > end { return .None }
+    let skip = (std.bytes.load_u32_le(db, from) & 0x07FF_FFFFu32).to_u64() + std.bytes.load_u32_le(db, from + 4u64).to_u64()
+    let first = from + 8u64 + skip * 4u64
+    if first > end { return .None }
+    let items = db[first..end]
+    for i in 0u64..items.len / 24u64 {
+        let at = i * 24u64
+        if items[at + 14u64] != 'v' || !dconf_named(db, items, i, key) { continue }
+        let (a, b) = (std.bytes.load_u32_le(items, at + 16u64).to_u64(), std.bytes.load_u32_le(items, at + 20u64).to_u64())
+        // The text, the zero that ends it, and another before the letter of its type.
+        if b > db.len || a + 3u64 > b || !std.bytes.eq(db[b - 3u64..b], b"\x00\x00s") { return .None }
+        return .Some(db[a..b - 3u64])
+    }
+    .None
+}
+
+/// Whether the item `i` is `key`, looking from the end of the name to its start.
+priv fn dconf_named(db: [u8], items: [u8], i: u64, key: [u8]) -> bool {
+    let left = key.len
+    let at = i
+    while at < items.len / 24u64 {
+        let from = std.bytes.load_u32_le(items, at * 24u64 + 8u64).to_u64()
+        let len = std.bytes.load_u16_le(items, at * 24u64 + 12u64).to_u64()
+        // Each part takes some of the name, so a file that goes round in circles ends too.
+        if len == 0u64 || len > left || from + len > db.len || !std.bytes.eq(db[from..from + len], key[left - len..left]) { return false }
+        left -= len
+        at = std.bytes.load_u32_le(items, at * 24u64 + 4u64).to_u64()
+    }
+    left == 0u64
 }
 
 /// The folders where Omarchy may keep the theme it has now, with its colours in `theme/colors.toml`:
@@ -395,8 +449,8 @@ priv const COLOURS_FOR: u32 = 0x0000_0C0Eu32
 /// Who may be watching the same folder for something else goes on doing it.
 priv const THEME_FOR: u32 = 0x2000_0188u32
 
-/// Says whether the desktop is light, and leaves a watch to know when that changes. KDE writes the
-/// file anew each time, so the watch is only good for one change.
+/// Says whether the desktop is light, and leaves a watch to know when that changes. KDE and GNOME write
+/// their file anew each time, so the watch is only good for one change.
 fn Line.tell_colours(l: Line) needs { Sys, Wake, std.os.Libc } {
     // The watch comes before the reading, so no change falls between them.
     if omarchy_place(l.home, l.config) is .Some(place) {
@@ -404,8 +458,13 @@ fn Line.tell_colours(l: Line) needs { Sys, Wake, std.os.Libc } {
         if palette_at(place) is .Some(p) { l.say(.Colours { light: p.is_light(), own: .Some(p), watch }) } else { l.say(.Colours { light: desktop_is_light(l.config), own: .None, watch }) }
         return
     }
-    let watch = if l.notify < 0 { -1 } else {
-        try { Sys.inotify_add_watch(l.notify, c_path(colours_file(l.config).view_of()).view_of(), COLOURS_FOR)? } catch { std.os.Errno { code: _ } => -1 }
+    // The file of who says it, or else the one that is there.
+    let (kde, dconf) = (colours_file(l.config), dconf_file(l.config))
+    let files = if kde_is_light(l.config) is .Some(_) { [kde, dconf] } else { [dconf, kde] }
+    let watch: i32 = -1
+    for file in files {
+        if l.notify < 0 || watch >= 0 { break }
+        watch = try { Sys.inotify_add_watch(l.notify, c_path(file.view_of()).view_of(), COLOURS_FOR)? } catch { std.os.Errno { code: _ } => -1 }
     }
     l.say(.Colours { light: desktop_is_light(l.config), own: .None, watch })
 }
