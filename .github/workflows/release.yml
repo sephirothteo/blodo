@@ -43,7 +43,7 @@ jobs:
             run: |
               apt-get update
               apt-get install -y --no-install-recommends ca-certificates curl git unzip python3 file \
-                clang-19 libclang-19-dev libclang-rt-19-dev lld-19 llvm-19 binutils patchelf squashfs-tools mesa-vulkan-drivers \
+                clang-19 libclang-19-dev libclang-rt-19-dev lld-19 llvm-19 binutils patchelf squashfs-tools zsync mesa-vulkan-drivers \
                 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev \
                 libharfbuzz-dev libfontconfig-dev libfribidi-dev libdeflate-dev zlib1g-dev \
                 libzstd-dev liblzma-dev
@@ -84,7 +84,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Blodo-${{ matrix.arch }}
-          path: Blodo-${{ matrix.arch }}.AppImage
+          path: |
+            Blodo-${{ matrix.arch }}.AppImage
+            Blodo-${{ matrix.arch }}.AppImage.zsync
           if-no-files-found: error
 
   release:
@@ -108,9 +110,9 @@ jobs:
           sha256sum Blodo-*.AppImage > SHA256SUMS.txt
           # Run again for the same tag, it only changes the files.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber Blodo-*.AppImage SHA256SUMS.txt
+            gh release upload "$TAG" --clobber Blodo-*.AppImage Blodo-*.AppImage.zsync SHA256SUMS.txt
           else
             pre=(); case "$TAG" in *-*) pre=(--prerelease) ;; esac
             gh release create "$TAG" --draft --verify-tag "${pre[@]}" --title "Blodo ${TAG#v}" \
-              --generate-notes Blodo-*.AppImage SHA256SUMS.txt
+              --generate-notes Blodo-*.AppImage Blodo-*.AppImage.zsync SHA256SUMS.txt
           fi

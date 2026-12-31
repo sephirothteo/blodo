@@ -30,9 +30,11 @@ def desktop(rgb):      # as KDE does it: another file takes its place
     open(KDE + ".new", "w").write(f"[Colors:Window]\nBackgroundNormal={rgb}\n"); os.rename(KDE + ".new", KDE)
 k = kwin()
 try:
-    start = lambda: app(f"{S}/bin/explorer", args=(W,), log="ajustes.log", home=W)
+    start = lambda: app(f"{S}/bin/explorer", args=(W,), log="ajustes.log", home=W, dark=False)
+    a = start(); time.sleep(0.8); check("si nadie pide oscuro empieza clara", colours("13") == LIGHT, colours("13")); a.terminate(); a.wait(3)
+    desktop("32,35,38")
     a = start(); time.sleep(0.8); p = Pretend(); p.move(700, 600)
-    check("empieza oscura", colours("0") == DARK, colours("0"))
+    check("empieza oscura, como el escritorio", colours("0") == DARK, colours("0"))
     p.key(51, (CTRL,)); time.sleep(0.2); shot(f"{OUT}/ajustes-1.png")
     p.click(*card(146 + 60 + 8 + 30, TOP + 15)); p.key(ESC)
     until("blanca al momento, con su título", lambda: colours("2") == LIGHT, lambda: colours("2"))
@@ -57,7 +59,7 @@ try:
     # The folder, the order and the hidden files are as they were left, and one click opens.
     opened = lambda: [line.split(" items of ")[1].strip() for line in open(OUT + "/ajustes.log") if " items of " in line]
     rows = lambda name: shot(f"{OUT}/ajustes-{name}.png").crop((X0 + 212, Y0 + 88, X0 + w, Y0 + 400))
-    begin = lambda: app(f"{S}/bin/explorer", log="ajustes.log", home=W)
+    begin = lambda: app(f"{S}/bin/explorer", log="ajustes.log", home=W, dark=False)
     a = begin(); time.sleep(0.8); check("sin decir nada empieza en casa", opened() == [W], opened())
     p.click(700, 700); p.key(51, (CTRL,)); p.key(DOWN); p.key(DOWN); p.key(RIGHT); p.key(DOWN); p.key(RIGHT); p.key(DOWN); p.key(RIGHT)
     time.sleep(0.15); shot(f"{OUT}/ajustes-10.png"); p.key(ESC)
@@ -74,7 +76,7 @@ try:
     check("si ya no está, empieza en casa", opened() == [W], opened()); a.terminate(); a.wait(3)
     # Nothing it finds in the file stops it from starting.
     os.unlink(KDE); open(FILE, "wb").write(b"\xff\xfe\x00= [\ntheme = blue\nlanguage\n" * 1000); a = start(); time.sleep(0.8)
-    check("un archivo estropeado no molesta", a.poll() is None and colours("9") == DARK, colours("9")); a.terminate(); a.wait(3)
+    check("un archivo estropeado no molesta", a.poll() is None and colours("9") == LIGHT, colours("9")); a.terminate(); a.wait(3)
 finally:
     k.terminate(); k.wait(5); shutil.rmtree(W)
 print("TODO BIEN" if not bad else f"{bad} FALLOS"); print(open(OUT + "/ajustes.log").read()[-300:])

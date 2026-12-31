@@ -12,3 +12,4 @@ __pycache__/
 /.claude/
 /skills-lock.json
 /Blodo-*.AppImage
+/Blodo-*.AppImage.zsync

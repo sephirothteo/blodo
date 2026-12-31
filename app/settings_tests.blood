@@ -19,7 +19,7 @@ priv fn raw(text: str) -> Vec<u8> {
 
 test "a file that says nothing, or nothing that makes sense, changes nothing" {
     let plain = settled(Settings {})
-    assert plain == "Theme.Dark - false '' false false name"
+    assert plain == "Theme.System - false '' false false name"
     for text in ["", "\n\n", "theme", "theme =", "theme = blue\nlanguage = xx", "= dark", "# theme = light", "other = light", "\u{0}\u{1}==\n[", "Theme = light"] {
         assert settled(settings_in(text)) == plain
     }
@@ -28,7 +28,7 @@ test "a file that says nothing, or nothing that makes sense, changes nothing" {
 
 test "a file says what was chosen, however it is spaced" {
     assert settled(settings_in("theme = light\nlanguage = es\n")) == "Theme.Light Tongue.Spanish false '' false false name"
-    assert settled(settings_in("  start=last \r\n\tclick\t=\tsingle\r\nhidden=yes\r\nfolder = file:///a%20b/%C3%B1%0A\r\nsort=time down")) == "Theme.Dark - true '/a b/ñ\n' true true time down"
+    assert settled(settings_in("  start=last \r\n\tclick\t=\tsingle\r\nhidden=yes\r\nfolder = file:///a%20b/%C3%B1%0A\r\nsort=time down")) == "Theme.System - true '/a b/ñ\n' true true time down"
     // The last one counts, and a line that is wrong does not take the others with it.
     assert settled(settings_in("theme = light\ntheme = dark\nlanguage\nlanguage = es\nsort = up\nfolder = nowhere")) == "Theme.Dark Tongue.Spanish false '' false false name"
 }
@@ -95,18 +95,76 @@ test "a value is looked for in its section" {
     assert shown_name(value_in(text, "", "a") ?? b"") == "5"
 }
 
+/// A file that dconf wrote, with `color-scheme` and `clock-show-seconds`.
+priv const DCONF: [str; 6] = [
+    "4756617269616e74000000000000000018000000e4000000000000280700000000000000000000000100000003000000030000000500000005000000"
+    "4b50900b01000000e400000004004c00e8000000ec000000d4b50200ffffffffec00000001004c00f0000000f40000009a47b79605000000f4000000"
+    "0c007600000100000e010000b988fdda060000000e01000008004c00180100001c0100008ff53a5f050000001c010000120076003001000033010000"
+    "39c53b4f03000000330100000a004c004001000048010000b0b72430000000004801000006004c0050010000540100006f72672f060000002f000000"
+    "00000000636f6c6f722d736368656d657072656665722d6461726b0000736465736b746f702f000005000000636c6f636b2d73686f772d7365636f6e"
+    "64730000010062696e746572666163652f0000000400000002000000676e6f6d652f000003000000"
+]
+
+/// That file with another word in place of `prefer-dark`, at the end, where its length does not matter.
+priv fn dconf_saying(word: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for line in DCONF {
+        let hex: [u8] = line
+        for i in 0u64..hex.len / 2u64 { out.push((hex_digit(hex[i * 2u64]) << 4u8) | hex_digit(hex[i * 2u64 + 1u64])) }
+    }
+    let at = out.len().to_u32()
+    for b in raw("$word\u{0}\u{0}s") { out.push(b) }
+    // Where the item of `color-scheme` says that its value is.
+    for (from, n) in [(DCONF_VALUE, at), (DCONF_VALUE + 4u64, out.len().to_u32())] {
+        for i in 0u64..4u64 { out[from + i] = ((n >> (i.to_u32() * 8u32)) & 0xFFu32).to_u8() }
+    }
+    out
+}
+
+priv const DCONF_VALUE: u64 = 124u64
+
+priv fn hex_digit(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10u8 } else { c - '0' } }
+
+test "what GNOME keeps is found, and a broken file says nothing" {
+    let key = "/org/gnome/desktop/interface/color-scheme"
+    let whole = dconf_saying("prefer-dark")
+    let all = whole[0u64..whole.len()]
+    assert shown_name(dconf_text(all, key) ?? b"") == "prefer-dark"
+    // Not a text, not there, and only a part of a name.
+    for other in ["/org/gnome/desktop/interface/clock-show-seconds", "/org/gnome/desktop/interface/", "/org/gnome/desktop/color-scheme", "color-scheme", "x$key", ""] {
+        assert dconf_text(all, other) is .None
+    }
+    // Cut anywhere, or with any byte changed, it is read without going out of it.
+    for n in 0u64..all.len { assert dconf_text(all[0u64..n], key) is .None }
+    for i in 0u64..all.len { for b in [0u8, 1u8, 0x7Fu8, 0xFFu8] {
+        let bad = all.to_vec()
+        bad[i] = b
+        let _ = dconf_text(bad[0u64..bad.len()], key)
+    } }
+}
+
 test "the desktop is light when its windows are" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys } {
         let tmp = std.r#test.TempDir.with_prefix("explorer-colores")?
         defer std.r#test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
         let config = std.path.OsPath.from_str(root)
-        // Nobody says, so it is as dark as this program is.
-        assert !desktop_is_light(config)
+        // Nobody asks for dark windows.
+        assert desktop_is_light(config)
         std.sys.Fs.create_dir("$root/gtk-3.0")?
         std.sys.Fs.write("$root/gtk-3.0/settings.ini", b"[Settings]\ngtk-application-prefer-dark-theme=false\n")?
         assert desktop_is_light(config)
         std.sys.Fs.write("$root/gtk-3.0/settings.ini", b"[Settings]\ngtk-application-prefer-dark-theme=1\n")?
+        assert !desktop_is_light(config)
+        // GNOME counts for more, unless it has no preference.
+        std.sys.Fs.create_dir("$root/dconf")?
+        std.sys.Fs.write("$root/dconf/user", dconf_saying("prefer-light"))?
+        assert desktop_is_light(config)
+        std.sys.Fs.write("$root/dconf/user", dconf_saying("default"))?
+        assert !desktop_is_light(config)
+        std.sys.Fs.write("$root/gtk-3.0/settings.ini", b"[Settings]\ngtk-application-prefer-dark-theme=0\n")?
+        assert desktop_is_light(config)
+        std.sys.Fs.write("$root/dconf/user", dconf_saying("prefer-dark"))?
         assert !desktop_is_light(config)
         // KDE counts for more.
         std.sys.Fs.create_dir("$root/kdedefaults")?
@@ -251,7 +309,23 @@ test "the window hears when the desktop changes its colours" {
         std.sys.Fs.write("$root/kdeglobals", b"[Colors:Window]\nBackgroundNormal=1,1,1\n")?
         a.changed(changes(l))
         assert std.text.starts_with(wishes(mut a), "mira los colores")
+        l.tell_colours()
+        assert a.hear(hear(l)) && !a.light()
+        // GNOME does it in the same way, once KDE has nothing to say.
+        std.sys.Fs.remove("$root/kdeglobals")?
+        std.sys.Fs.create_dir("$root/dconf")?
+        for (word, light) in [("prefer-dark", false), ("prefer-light", true), ("prefer-dark", false)] {
+            std.sys.Fs.write("$root/dconf/user.new", dconf_saying(word))?
+            std.sys.Fs.rename("$root/dconf/user.new", "$root/dconf/user")?
+            a.wants.clear()
+            a.changed(changes(l))
+            assert std.text.starts_with(wishes(mut a), "mira los colores")
+            l.tell_colours()
+            assert a.hear(hear(l))
+            assert a.light() == light && a.day_watch >= 0
+        }
         // Another theme stops looking.
+        a.wants.clear()
         let watch = a.day_watch
         a.choose(.Theme, 0u64)
         assert wishes(mut a) == "ajusta theme = dark, olvida $watch"
@@ -325,7 +399,11 @@ test "choosing in the card shows at once" {
     a.key(.Char { ch: 44u32 }, ui.Mods { cmd: true })
     assert a.mode is .Settings { at } && at == 0u64
     assert a.focus is .Over
-    // To the right: light, like the desktop, and round to dark again.
+    // It follows the desktop until someone chooses. To the right: round to dark, light, like the
+    // desktop, and round to dark again.
+    assert a.settings.theme is .System
+    a.key(.Right, ui.Mods {})
+    assert a.settings.theme is .Dark && a.look().paper == DARK.paper
     a.key(.Right, ui.Mods {})
     assert a.look().paper == LIGHT.paper
     a.key(.Right, ui.Mods {})

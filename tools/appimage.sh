@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Packs ./blodo as Blodo-<arch>.AppImage, a single file that runs on any Linux with glibc 2.35 or newer.
+# Packs ./blodo as Blodo-<arch>.AppImage, a single file that runs on any Linux with glibc 2.35 or newer,
+# and leaves next to it the .zsync that AppImageUpdate and others read to download only what changed.
 # Usage: tools/appimage.sh [VERSION]
 # Meant for the release workflow, on Debian 12: what is built on a newer system does not open on an older one.
 set -euo pipefail
@@ -24,6 +25,15 @@ trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 -o "$tmp/runtime" \
     "https://github.com/AppImage/type2-runtime/releases/download/$runtime/runtime-$arch"
 echo "$sum  $tmp/runtime" | sha256sum -c --quiet -
+
+# Where the newest release is, in the place that the runtime keeps for it. Blodo itself never looks.
+update="gh-releases-zsync|sogik|blodo|latest|${out##*/}.zsync"
+read -r at size < <(readelf -SW "$tmp/runtime" | sed 's/^ *\[ *[0-9]*\]//' | awk '$1 == ".upd_info" { print $4, $5 }') || true
+if [ -z "${size:-}" ] || [ "${#update}" -ge "$((16#$size))" ]; then
+    echo "The runtime has no room for the update information" >&2
+    exit 1
+fi
+printf %s "$update" | dd of="$tmp/runtime" bs=1 seek="$((16#$at))" conv=notrunc status=none
 
 app="$tmp/app"
 PREFIX="$app/usr" "$root/tools/install.sh" >/dev/null
@@ -74,4 +84,6 @@ ln -s usr/bin/blodo "$app/AppRun"
 mksquashfs "$app" "$tmp/app.squashfs" -root-owned -noappend -comp zstd -noI -noD -noF -noX -quiet -no-progress
 cat "$tmp/runtime" "$tmp/app.squashfs" > "$out"
 chmod 755 "$out"
-ls -lh "$out"
+# Its address is only the name, so the file is looked for next to the .zsync.
+(cd "$root" && zsyncmake -u "${out##*/}" -o "$out.zsync" "${out##*/}")
+ls -lh "$out" "$out.zsync"
