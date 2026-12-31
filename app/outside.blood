@@ -230,7 +230,8 @@ fn play(path: std.path.OsPath, size: (u64, u64), patience: u64, wanted: || -> bo
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
     let argv: Vec<std.bytes.Bytes> = []
     let coming: [str] = ["-re", "-stream_loop", "-1", "-threads", "2", "-i", ""]
-    let going: [str] = ["-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "fps=fps='min(source_fps,30)',scale=$w:$h", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
+    // -re can read the start of a short film in one go. Pace the pictures as they come out too.
+    let going: [str] = ["-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "fps=fps='min(source_fps,30)',scale=$w:$h,realtime", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
     for part in [words(FFMPEG, path), words(coming, path), words(going, path)] {
         for word in part { argv.push(word.clone()) }
     }
