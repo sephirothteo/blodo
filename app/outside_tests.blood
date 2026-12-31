@@ -411,15 +411,20 @@ test "a video plays by itself, over and over, and stops when nobody wants it" {
         let many = std.sync.Atomic.new(0u64)
         let until = std.perf.now_ns() + 2_500u64 * MS
         let first = std.sync.Atomic.new(0u64)
+        let eighth = std.sync.Atomic.new(0u64)
         play(at(root, "v.mp4"), (64u64, 32u64), PATIENCE, { => std.perf.now_ns() < until && many.load(.Relaxed) < 14u64 }, { move im =>
-            if first.load(.Relaxed) == 0u64 { first.store(std.perf.now_ns(), .Relaxed) }
+            let now = std.perf.now_ns()
+            if first.load(.Relaxed) == 0u64 { first.store(now, .Relaxed) }
             seen.with({ mut v => v.push(move im) })
-            let _ = many.fetch_add(1u64, .Relaxed)
+            if many.fetch_add(1u64, .Relaxed) == 7u64 { eighth.store(now, .Relaxed) }
         })
         // At its own pace: these take 650 ms, and next to nothing if they came as fast as they are made.
         assert std.perf.now_ns() - first.load(.Relaxed) >= 350u64 * MS
         let frames = std.sync.Mutex.into_inner(move seen)
         assert frames.len() >= 10u64
+        // The first loop must play too. Its eight frames span 350 ms, even if the input
+        // was all read in one go. Allow for a slow start and a busy machine.
+        assert eighth.load(.Relaxed) >= first.load(.Relaxed) + 175u64 * MS
         let seq = ""
         for im in frames {
             assert (im.w.to_u64(), im.h.to_u64()) == (64u64, 32u64)
