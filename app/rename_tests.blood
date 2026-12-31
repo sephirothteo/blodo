@@ -86,7 +86,7 @@ test "bulk rename replaces text across names including extensions" {
 }
 
 test "bulk rename add mode keeps file extensions and compound tar extensions" {
-    let a = opened(["carpeta.v1/", "foto.jpg", "copia.tar.gz", ".oculto"])
+    let a = opened(["carpeta.v1/", "foto.jpg", "copia.tar.gz", "otra.TAR.Zst", ".oculto"])
     a.settings.hidden = true
     a.lay_out()
     a.pick_all()
@@ -96,8 +96,8 @@ test "bulk rename add mode keeps file extensions and compound tar extensions" {
     batch_type(mut a, true, "-ok")
     let p = batch_plan(a)
     assert p.ready
-    assert p.changed == 4u64
-    assert batch_result_text(p) == "carpeta.v1->2026-carpeta.v1-ok, .oculto->2026-.oculto-ok, copia.tar.gz->2026-copia-ok.tar.gz, foto.jpg->2026-foto-ok.jpg"
+    assert p.changed == 5u64
+    assert batch_result_text(p) == "carpeta.v1->2026-carpeta.v1-ok, .oculto->2026-.oculto-ok, copia.tar.gz->2026-copia-ok.tar.gz, foto.jpg->2026-foto-ok.jpg, otra.TAR.Zst->2026-otra-ok.TAR.Zst"
 }
 
 test "bulk rename number mode pads automatically and supports # placeholders" {

@@ -61,7 +61,7 @@ pub fn split_name(name: [u8], is_dir: bool) -> ([u8], [u8]) {
     let ext = extension(name)
     if ext.len == 0u64 || ext.len + 1u64 >= name.len { return (name, name[name.len..name.len]) }
     let cut = name.len - ext.len - 1u64
-    if cut > 4u64 && std.bytes.eq(name[cut - 4u64..cut], ".tar") { cut -= 4u64 }
+    if ends_like(name[0u64..cut], ".tar") { cut -= 4u64 }
     (name[0u64..cut], name[cut..name.len])
 }
 

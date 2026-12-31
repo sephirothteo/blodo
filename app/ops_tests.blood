@@ -23,6 +23,8 @@ test "a taken name gets a number before its extension" {
     assert shown_name(numbered("foto (2).jpg", 2u64, false).view_of()) == "foto (3).jpg"
     assert shown_name(numbered("foto (2).jpg", 3u64, false).view_of()) == "foto (4).jpg"
     assert shown_name(numbered("copia.tar.gz", 2u64, false).view_of()) == "copia (2).tar.gz"
+    assert shown_name(numbered("copia.TaR.GZ", 2u64, false).view_of()) == "copia (2).TaR.GZ"
+    assert shown_name(numbered("copia (2).TAR.xz", 2u64, false).view_of()) == "copia (3).TAR.xz"
     assert shown_name(numbered("v1.2 final", 2u64, true).view_of()) == "v1.2 final (2)"
     assert shown_name(numbered("LICENSE", 2u64, false).view_of()) == "LICENSE (2)"
     assert shown_name(numbered(".bashrc", 2u64, false).view_of()) == ".bashrc (2)"
