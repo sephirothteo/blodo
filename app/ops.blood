@@ -441,7 +441,7 @@ priv fn fitted(name: [u8], n: u64, whole: bool, most: u64) -> std.bytes.Bytes {
     if !whole {
         let ext = extension(name)
         if ext.len > 0u64 && ext.len <= 8u64 { stem = name.len - ext.len - 1u64 }
-        if stem > 4u64 && std.bytes.eq(name[stem - 4u64..stem], ".tar") { stem -= 4u64 }
+        if ends_like(name[0u64..stem], ".tar") { stem -= 4u64 }
     }
     let (base, had) = if n < 2u64 { (stem, 1u64) } else { counted(name[0u64..stem]) }
     let mark = if n < 2u64 { "" } else { " (${had + n - 1u64})" }
