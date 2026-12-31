@@ -419,7 +419,9 @@ priv fn Line.print_one(l: Line, m: Model) needs { Sys, Wake, std.os.Libc, std.ta
     // The way there may go through a link to a server.
     let got: Option<Sight> = if far_net(m.path, nets) is .Some(_) { .Some(.Nothing { code: 0 }) }
         else { see(m.path, 0u64, m.room, nets, false, true, { => l.wall.with({ mut w => w.wanted.contains(m) }) }) }
-    let done = got is .Some(_)
+    // The window can ask for this same picture as soon as it hears the answer.
+    // Leaving it afterwards would take that new request off the wall.
+    l.leave_model(m, got is .Some(_))
     if move got is .Some(sight) {
         let poor = poor_way(sight)
         if move sight is .Picture { pic } {
@@ -431,7 +433,6 @@ priv fn Line.print_one(l: Line, m: Model) needs { Sys, Wake, std.os.Libc, std.ta
             l.say(.Printed { model: m.clone(), made: .None })
         }
     }
-    l.leave_model(m, done)
 }
 
 /// Makes several videos together. The ones that do not come out so are left to be made one by one.
@@ -460,8 +461,8 @@ priv fn Line.print_reel(l: Line, some: Vec<Model>) needs { Sys, Wake, std.os.Lib
     }
     let k: u64 = 0u64
     for im in move made {
-        l.say(.Printed { model: reel[k].clone(), made: .Some(move im) })
         l.leave_model(reel[k], true)
+        l.say(.Printed { model: reel[k].clone(), made: .Some(move im) })
         k += 1u64
     }
     for i in k..reel.len() { rest.push(reel[i].clone()) }
