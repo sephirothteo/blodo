@@ -553,3 +553,29 @@ test "the pictures farthest from what is on screen are let go first" {
         assert here == (r < 90u64)
     }
 }
+
+test "the same picture can be asked for again as soon as its answer comes" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let l = Line.new(at(tmp.path(), "Trash"))
+        defer Line.release(move l)
+        let m = model_in(tmp.path(), 0u64)
+        scope {
+            let a = fork { printer(l) }
+            defer {
+                l.hang_up()
+                a.join_ok()
+            }
+            // A missing file answers quickly. Ask again before the printer goes back to sleep.
+            for _i in 0u64..128u64 {
+                l.want([m.clone()])
+                match move hear(l) {
+                    .Printed { model, made: .None } => assert model == m
+                    _ => { assert false }
+                }
+            }
+        }
+        assert l.said.len() == 0u64
+    }
+}
